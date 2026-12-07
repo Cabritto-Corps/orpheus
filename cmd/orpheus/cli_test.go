@@ -149,14 +149,15 @@ func TestCheckReportsInspectionCauseWithoutLeakingPaths(t *testing.T) {
 	}
 
 	env["ORPHEUS_CONFIG_DIR"] = ""
-	env["XDG_CONFIG_HOME"] = "private-relative"
+	env["HOME"] = ""
+	env["XDG_CONFIG_HOME"] = ""
 	env["orpheus_token_path"] = ""
 	result = runCLI(t, binary, workDir, env, "check")
-	if result.code != 1 || !strings.Contains(result.stderr, "path in $XDG_CONFIG_HOME is relative") {
+	if result.code != 1 || !strings.Contains(result.stderr, "check: config directory: unable to resolve:") {
 		t.Errorf("check config-dir error: code=%d stderr=%q", result.code, result.stderr)
 	}
-	if strings.Contains(result.stderr, "private-relative") {
-		t.Errorf("check stderr leaked the config path: %q", result.stderr)
+	if !strings.Contains(result.stderr, "$HOME") || !strings.Contains(result.stderr, "defined") {
+		t.Errorf("check stderr missing a portable missing-home cause: %q", result.stderr)
 	}
 	if result.stdout != "" {
 		t.Errorf("check wrote to stdout: %q", result.stdout)
@@ -193,7 +194,7 @@ func runCLI(t *testing.T, binary, workDir string, overrides map[string]string, a
 	t.Helper()
 	command := exec.Command(binary, args...)
 	command.Dir = workDir
-	command.Env = cliEnvironment(overrides)
+	command.Env = cliEnvironment(overrides, workDir)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr
@@ -209,7 +210,7 @@ func runCLI(t *testing.T, binary, workDir string, overrides map[string]string, a
 	return cliResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
-func cliEnvironment(overrides map[string]string) []string {
+func cliEnvironment(overrides map[string]string, home string) []string {
 	values := make(map[string]string)
 	for _, entry := range os.Environ() {
 		key, value, ok := strings.Cut(entry, "=")
@@ -217,6 +218,7 @@ func cliEnvironment(overrides map[string]string) []string {
 			values[key] = value
 		}
 	}
+	values["HOME"] = home
 	for key, value := range overrides {
 		if value == "" {
 			delete(values, key)

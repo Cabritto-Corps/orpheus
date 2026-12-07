@@ -153,7 +153,7 @@ func runCheckCommand() int {
 
 	configDir, err := config.DefaultConfigDir()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "check: playback credentials (state.json): unable to resolve config directory: %v\n", inspectionCause(err))
+		fmt.Fprintf(os.Stderr, "check: config directory: unable to resolve: %v\n", inspectionCause(err))
 		return 1
 	}
 	fmt.Fprintln(os.Stderr, "check: local credential files (presence does not confirm validity or playback readiness)")
