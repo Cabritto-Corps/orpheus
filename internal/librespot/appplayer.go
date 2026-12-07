@@ -107,6 +107,8 @@ type AppPlayer struct {
 
 	// metaBatchFetch overrides the spclient metadata batch in tests.
 	metaBatchFetch func(ctx context.Context, uris []string) (map[string]spclient.ResolvedEntry, error)
+	// newStreamFn overrides player.NewStream in tests.
+	newStreamFn func(ctx context.Context, id golibrespot.SpotifyId, pos int64) (*player.Stream, error)
 	// queueHeadWarmInFlight collapses overlapping head-image resolutions.
 	queueHeadWarmInFlight atomic.Bool
 	// queueSweepWarmInFlight collapses overlapping beyond-head sweeps.
