@@ -1,6 +1,6 @@
 # Theme examples
 
-Copy any block into `~/.config/orpheus/theme.json` and restart orpheus. Or paste the values into the Theme options editor and save from there — same result.
+Copy any block into `<config-dir>/theme.json` and restart Orpheus. The config directory is `$XDG_CONFIG_HOME/orpheus` (or `~/.config/orpheus`) on Linux, `~/Library/Application Support/orpheus` on macOS, or the value of `ORPHEUS_CONFIG_DIR`. Or paste the values into the Theme options editor and save from there — same result.
 
 See [theming](theming.md) for what every key does.
 
@@ -40,7 +40,7 @@ Keep the preset, change the accent. The light accent is derived from it:
 
 ## Square and sharp
 
-Thick borders, line progress bars, no marker glyphs:
+ASCII borders, line progress bars, and a dot queue marker:
 
 ```json
 {
