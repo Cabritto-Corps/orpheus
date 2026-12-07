@@ -38,7 +38,7 @@ Installs the orpheus Spotify TUI player from a GitHub release binary.
                   package manager (uses sudo and only affects system audio
                   libraries). Without this flag the installer prints the
                   exact command instead.
-  --no-config     do not create starter files under ~/.config/orpheus
+  --no-config     do not create starter configuration files
   --help          print this help and exit
 
 Environment overrides: BIN_DIR, ORPHEUS_VERSION, ORPHEUS_FLAC_FLAVOR (flags win).
@@ -376,6 +376,29 @@ zypper_flac_package() {
 	esac
 }
 
+installer_config_dir() {
+	local platform="$1" override="${ORPHEUS_CONFIG_DIR:-}"
+	if [[ -n "${override//[[:space:]]/}" ]]; then
+		printf '%s\n' "$override"
+		return 0
+	fi
+	case "$platform" in
+		darwin-*)
+			[ -n "${HOME:-}" ] || return 1
+			printf '%s/Library/Application Support/orpheus\n' "$HOME"
+			;;
+		linux-*)
+			if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+				printf '%s/orpheus\n' "$XDG_CONFIG_HOME"
+			else
+				[ -n "${HOME:-}" ] || return 1
+				printf '%s/.config/orpheus\n' "$HOME"
+			fi
+			;;
+		*) return 1 ;;
+	esac
+}
+
 apt_install_first_available() {
 	local pkg
 	for pkg in "$@"; do
@@ -441,7 +464,7 @@ run_deps_install() {
 			;;
 		zypper)
 			need_cmd zypper
-			sudo zypper refresh && sudo zypper install -y libasound2 libFLAC12 libogg0 libvorbis0
+			sudo zypper refresh && sudo zypper install -y libasound2 "$(zypper_flac_package "$flavor")" libogg0 libvorbis0
 			;;
 		brew)
 			need_cmd brew
@@ -525,7 +548,7 @@ theme_json_template() {
   "preset": "default",
   "glyphs": {
     "border": "rounded",
-    "now_playing": "note",
+    "queue_cursor": "note",
     "play_pause": "modern",
     "spinner": "minidot",
     "bar": "block"
@@ -945,6 +968,12 @@ fi
 	chmod 755 "$bin_dir/orpheus"
 	ok "binary installed to $bin_dir/orpheus"
 
+	step 'checking system libraries'
+	if ! handle_runtime_dependencies "$bin_dir/orpheus" "$platform" "$DISTRO_FAMILY" "$install_deps" "$FLAC_FLAVOR"; then
+		print_summary "$bin_dir/orpheus"
+		exit 1
+	fi
+
 	local installed_version
 	INSTALLED_VERSION=''
 	if installed_version="$("$bin_dir/orpheus" --version 2>/dev/null)"; then
@@ -959,21 +988,13 @@ fi
 
 	step 'creating starter configuration'
 	local config_dir=''
-	if [ -n "${HOME:-}" ]; then
-		config_dir="$HOME/.config/orpheus"
-		info "using the default config directory ($config_dir; ORPHEUS_CONFIG_DIR is still honored when orpheus runs)"
+	if config_dir=$(installer_config_dir "$platform"); then
+		info "using config directory $config_dir"
 		seed_config "$config_dir"
 	else
-		warn 'HOME is not set; starter configuration was skipped.'
+		warn 'no config directory is available; starter configuration was skipped.'
 	fi
-
-	step 'checking system libraries'
-	if handle_runtime_dependencies "$bin_dir/orpheus" "$platform" "$DISTRO_FAMILY" "$install_deps" "$FLAC_FLAVOR"; then
-		print_summary "$bin_dir/orpheus"
-	else
-		print_summary "$bin_dir/orpheus"
-		exit 1
-	fi
+	print_summary "$bin_dir/orpheus"
 }
 
 if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]:-}" == "${0}" ]]; then
