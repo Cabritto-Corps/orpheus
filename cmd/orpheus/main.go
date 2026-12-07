@@ -153,7 +153,7 @@ func runCheckCommand() int {
 
 	configDir, err := config.DefaultConfigDir()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "check: playback credentials (state.json): unable to resolve config directory")
+		fmt.Fprintf(os.Stderr, "check: playback credentials (state.json): unable to resolve config directory: %v\n", inspectionCause(err))
 		return 1
 	}
 	fmt.Fprintln(os.Stderr, "check: local credential files (presence does not confirm validity or playback readiness)")
@@ -196,7 +196,7 @@ func reportCredentialPresence(kind, name, path string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "  %s %s: unable to inspect\n", kind, name)
+		fmt.Fprintf(os.Stderr, "  %s %s: unable to inspect: %v\n", kind, name, inspectionCause(err))
 		return false, err
 	}
 	if !info.Mode().IsRegular() {
@@ -205,6 +205,14 @@ func reportCredentialPresence(kind, name, path string) (bool, error) {
 	}
 	fmt.Fprintf(os.Stderr, "  %s %s: present\n", kind, name)
 	return true, nil
+}
+
+func inspectionCause(err error) error {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	return err
 }
 
 func oauthHTTPClient() *http.Client {

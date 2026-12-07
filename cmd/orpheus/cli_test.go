@@ -9,8 +9,27 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 )
+
+var cliBinary struct {
+	once sync.Once
+	dir  string
+	path string
+	err  error
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if cliBinary.dir != "" {
+		if err := os.RemoveAll(cliBinary.dir); err != nil {
+			fmt.Fprintln(os.Stderr, "remove CLI test binary:", err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
 
 func TestCLIEntryPoints(t *testing.T) {
 	binary := buildCLI(t)
@@ -91,15 +110,77 @@ func TestCheckReportsLocalDiagnosticsWithoutCatalogCredentials(t *testing.T) {
 	}
 }
 
+func TestCheckReportsInspectionCauseWithoutLeakingPaths(t *testing.T) {
+	binary := buildCLI(t)
+	workDir := t.TempDir()
+	configDir := t.TempDir()
+	credentialParent := filepath.Join(workDir, "private-parent")
+	if err := os.WriteFile(credentialParent, []byte("private credential data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	credentialPath := filepath.Join(credentialParent, "token.json")
+	env := map[string]string{
+		"ORPHEUS_CONFIG_DIR":        configDir,
+		"ORPHEUS_TOKEN_PATH":        "",
+		"orpheus_token_path":        credentialPath,
+		"SPOTIFY_CLIENT_ID":         "",
+		"spotify_client_id":         "",
+		"orpheus_crossfade_seconds": "",
+		"orpheus_config_file":       "",
+		"orpheus_theme_file":        "",
+		"orpheus_keys_file":         "",
+		"orpheus_log_file":          "",
+		"ORPHEUS_LOG_FILE":          "",
+		"ORPHEUS_IMAGE_PROTOCOL":    "",
+		"orpheus_nerd_fonts":        "",
+	}
+	result := runCLI(t, binary, workDir, env, "check")
+	if result.code != 1 {
+		t.Fatalf("check code=%d stdout=%q stderr=%q, want inspection failure exit 1", result.code, result.stdout, result.stderr)
+	}
+	if !strings.Contains(result.stderr, "catalog token.json: unable to inspect: not a directory") {
+		t.Errorf("check stderr did not report the inspection cause: %q", result.stderr)
+	}
+	if strings.Contains(result.stderr, credentialParent) || strings.Contains(result.stderr, "private credential data") {
+		t.Errorf("check stderr leaked a credential path or content: %q", result.stderr)
+	}
+	if result.stdout != "" {
+		t.Errorf("check wrote to stdout: %q", result.stdout)
+	}
+
+	env["ORPHEUS_CONFIG_DIR"] = ""
+	env["XDG_CONFIG_HOME"] = "private-relative"
+	env["orpheus_token_path"] = ""
+	result = runCLI(t, binary, workDir, env, "check")
+	if result.code != 1 || !strings.Contains(result.stderr, "path in $XDG_CONFIG_HOME is relative") {
+		t.Errorf("check config-dir error: code=%d stderr=%q", result.code, result.stderr)
+	}
+	if strings.Contains(result.stderr, "private-relative") {
+		t.Errorf("check stderr leaked the config path: %q", result.stderr)
+	}
+	if result.stdout != "" {
+		t.Errorf("check wrote to stdout: %q", result.stdout)
+	}
+}
+
 func buildCLI(t *testing.T) string {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "orpheus")
-	command := exec.Command("go", "build", "-o", binary, ".")
-	command.Dir = "."
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build CLI: %v\n%s", err, output)
+	cliBinary.once.Do(func() {
+		cliBinary.dir, cliBinary.err = os.MkdirTemp("", "orpheus-cli-test-")
+		if cliBinary.err != nil {
+			return
+		}
+		cliBinary.path = filepath.Join(cliBinary.dir, "orpheus")
+		command := exec.Command("go", "build", "-o", cliBinary.path, ".")
+		command.Dir = "."
+		if output, err := command.CombinedOutput(); err != nil {
+			cliBinary.err = fmt.Errorf("build CLI: %w\n%s", err, output)
+		}
+	})
+	if cliBinary.err != nil {
+		t.Fatal(cliBinary.err)
 	}
-	return binary
+	return cliBinary.path
 }
 
 type cliResult struct {
