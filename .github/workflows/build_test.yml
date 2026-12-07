@@ -4,7 +4,7 @@ on:
   push:
     branches: ['**']
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -81,3 +81,6 @@ jobs:
         with:
           version: v2.11.3
           args: --timeout=5m
+
+      - name: Check formatting
+        run: golangci-lint fmt --diff
