@@ -289,6 +289,13 @@ func (p *AppPlayer) schedulePrefetchNext() {
 	}
 }
 
+func (p *AppPlayer) createStream(ctx context.Context, spotId golibrespot.SpotifyId, pos int64) (*player.Stream, error) {
+	if p.newStreamFn != nil {
+		return p.newStreamFn(ctx, spotId, pos)
+	}
+	return p.player.NewStream(ctx, p.runtime.Client, spotId, p.runtime.Cfg.Bitrate, pos)
+}
+
 func (p *AppPlayer) runPrefetchWorker(ctx context.Context) {
 	for {
 		select {
@@ -296,7 +303,7 @@ func (p *AppPlayer) runPrefetchWorker(ctx context.Context) {
 			return
 		case job := <-p.prefetchJobs:
 			jobCtx, cancel := context.WithTimeout(p.ownerContext(), prefetchJobTimeout)
-			stream, err := p.player.NewStream(jobCtx, p.runtime.Client, job.target, p.runtime.Cfg.Bitrate, 0)
+			stream, err := p.createStream(jobCtx, job.target, 0)
 			cancel()
 			if ctx.Err() != nil {
 				closeStreamAsync(stream)
@@ -419,7 +426,7 @@ func (p *AppPlayer) runAdvanceNextTransition(source string, forceNext, dropTrans
 	if source == "end_guard" || source == "player_not_playing" {
 		p.endGuardFailures = 0
 	}
-	if !hasNextTrack {
+	if !hasNextTrack && !p.terminalErrActive {
 		p.emitPlaybackState()
 	}
 	return hasNextTrack, nil
@@ -820,6 +827,7 @@ func (p *AppPlayer) commitLoadedContext(
 	}()
 	if err := p.loadCurrentTrack(ctx, paused, drop); err != nil {
 		if isUnplayableMediaError(err) {
+			p.rememberDeadTrack(p.currentTrackURI())
 			p.runtime.Log.WithError(err).Info("first track unplayable, skipping to next")
 			if _, advErr := p.advanceNext(ctx, true, drop); advErr != nil {
 				return fmt.Errorf("failed loading current track (load context): %w", advErr)
@@ -891,7 +899,7 @@ func (p *AppPlayer) loadCurrentTrack(ctx context.Context, paused, drop bool) err
 			p.clearSecondaryStream()
 			prefetched = false
 			var err error
-			p.primaryStream, err = p.player.NewStream(ctx, p.runtime.Client, *spotId, p.runtime.Cfg.Bitrate, trackPosition)
+			p.primaryStream, err = p.createStream(ctx, *spotId, trackPosition)
 			if err != nil {
 				return fmt.Errorf("failed creating stream for %s: %w", spotId, err)
 			}
@@ -1307,14 +1315,69 @@ func (p *AppPlayer) logAdvanceInvariants(forceNext bool, selection advanceNextSe
 	}
 }
 
+const (
+	maxUnplayableRealLoads = 10
+	maxDeadTrackVisits     = 256
+)
+
+type trackOccurrence struct {
+	page  uint32
+	track uint32
+	uid   string
+	uri   string
+}
+
+func (p *AppPlayer) currentTrackURI() string {
+	if p == nil || p.state == nil || p.state.player == nil || p.state.player.Track == nil {
+		return ""
+	}
+	return p.state.player.Track.Uri
+}
+
+func (p *AppPlayer) currentContextOccurrence() (trackOccurrence, bool) {
+	if p == nil || p.state == nil || p.state.player == nil || p.state.player.Track == nil {
+		return trackOccurrence{}, false
+	}
+	tr := p.state.player.Track
+	if tr.Metadata != nil && tr.Metadata["is_queued"] == "true" {
+		return trackOccurrence{}, false
+	}
+	var page, track uint32
+	if p.state.tracks != nil {
+		if idx := p.state.tracks.Index(); idx != nil {
+			page = idx.Page
+			track = idx.Track
+		}
+	} else if idx := p.state.player.Index; idx != nil {
+		page = idx.Page
+		track = idx.Track
+	}
+	return trackOccurrence{
+		page:  page,
+		track: track,
+		uid:   tr.Uid,
+		uri:   tr.Uri,
+	}, true
+}
+
+func (p *AppPlayer) stopOnUnplayableExhaustion(reason string) {
+	p.runtime.Log.Warn(reason)
+	if p.player != nil && p.primaryStream != nil {
+		p.player.Stop()
+		closeStreamAsync(p.primaryStream)
+		p.primaryStream = nil
+	}
+	p.setPlayerTransportState(false, false, false)
+	p.terminalErrActive = true
+	p.emitPlaybackState()
+	p.runtime.EmitPlaybackState(&PlaybackStateUpdate{Error: reason})
+}
+
 func (p *AppPlayer) advanceNext(ctx context.Context, forceNext, drop bool) (bool, error) {
 	beforeTrackID := p.currentTrackID()
 	selection := p.selectAdvanceNextTarget(ctx, forceNext)
 	p.applyAdvanceNextSelection(ctx, selection, forceNext)
-	uri := ""
-	if p.state != nil && p.state.player != nil && p.state.player.Track != nil {
-		uri = p.state.player.Track.Uri
-	}
+	uri := p.currentTrackURI()
 	hasNextTrack := selection.hasNextTrack
 	if !hasNextTrack && !p.runtime.Cfg.DisableAutoplay {
 		// Autoplay resolution can take several seconds. Publish the ended
@@ -1350,46 +1413,83 @@ func (p *AppPlayer) advanceNext(ctx context.Context, forceNext, drop bool) (bool
 		return true, nil
 	}
 	if !hasNextTrack {
-		p.state.player.IsPlaying = false
-		p.state.player.IsPaused = false
-		p.state.player.IsBuffering = false
+		p.setPlayerTransportState(false, false, false)
 	}
 	p.logAdvanceInvariants(forceNext, selection, beforeTrackID)
 
-	// Only real loads count toward the cap: known-dead tracks are stepped over
-	// without burning attempts, so dead-heavy contexts still reach live tracks.
-	maxRetries := 10
+	if !hasNextTrack {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if uri == "" || p.isDeadTrack(uri) {
+			return false, nil
+		}
+		if err := p.loadCurrentTrackFromTransition(ctx, true, drop, "advance next"); err != nil {
+			if isUnplayableMediaError(err) {
+				p.rememberDeadTrack(uri)
+				return false, nil
+			}
+			return false, fmt.Errorf("failed loading current track (advance to %s): %w", uri, err)
+		}
+		return false, nil
+	}
+
+	// Only real loads count toward maxUnplayableRealLoads: remembered-dead
+	// occurrences still count toward cycle detection and maxDeadTrackVisits so a
+	// repeat context of unavailable tracks terminates promptly.
+	visited := make(map[trackOccurrence]struct{})
+	visits := 0
 	attempts := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if occ, ok := p.currentContextOccurrence(); ok {
+			if _, seen := visited[occ]; seen {
+				p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available")
+				return false, nil
+			}
+			visited[occ] = struct{}{}
+		}
+		visits++
+		if visits > maxDeadTrackVisits {
+			p.stopOnUnplayableExhaustion("playback stopped: too many unavailable tracks")
+			return false, nil
+		}
 		if p.isDeadTrack(uri) {
 			p.runtime.Log.WithField("uri", uri).Info("skipping known-dead track (no retry)")
 			uri, hasNextTrack = p.advanceToNextCandidate(ctx)
 			if !hasNextTrack {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available")
 				return false, nil
 			}
 			continue
 		}
-		if err := p.loadCurrentTrackFromTransition(ctx, !hasNextTrack, drop, "advance next"); err != nil {
+		if err := p.loadCurrentTrackFromTransition(ctx, false, drop, "advance next"); err != nil {
 			if isUnplayableMediaError(err) {
 				p.rememberDeadTrack(uri)
 				attempts++
-				p.runtime.Log.WithError(err).Infof("skipping unplayable media (attempt %d/%d): %s", attempts, maxRetries, uri)
-				if attempts >= maxRetries {
-					p.runtime.Log.Warnf("gave up advancing after %d unplayable tracks", maxRetries)
-					p.state.player.IsPlaying = false
-					p.state.player.IsPaused = false
-					p.state.player.IsBuffering = false
+				p.runtime.Log.WithError(err).Infof("skipping unplayable media (attempt %d/%d): %s", attempts, maxUnplayableRealLoads, uri)
+				if attempts >= maxUnplayableRealLoads {
+					p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available")
 					return false, nil
 				}
 				uri, hasNextTrack = p.advanceToNextCandidate(ctx)
 				if !hasNextTrack {
+					if err := ctx.Err(); err != nil {
+						return false, err
+					}
+					p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available")
 					return false, nil
 				}
 				continue
 			}
 			return false, fmt.Errorf("failed loading current track (advance to %s): %w", uri, err)
 		}
-		return hasNextTrack, nil
+		return true, nil
 	}
 }
 
