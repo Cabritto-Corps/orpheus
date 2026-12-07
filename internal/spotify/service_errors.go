@@ -239,7 +239,7 @@ func IsForbidden(err error) bool {
 	if forkHTTP, ok := errors.AsType[*golibrespot.HTTPStatusError](err); ok && forkHTTP.StatusCode == http.StatusForbidden {
 		return true
 	}
-	return false
+	return strings.EqualFold(strings.TrimSpace(err.Error()), "forbidden")
 }
 
 func HTTPStatusFromError(err error) (status int, ok bool) {
