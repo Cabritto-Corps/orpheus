@@ -378,6 +378,8 @@ zypper_flac_package() {
 
 installer_config_dir() {
 	local platform="$1" override="${ORPHEUS_CONFIG_DIR:-}"
+	override="${override#"${override%%[![:space:]]*}"}"
+	override="${override%"${override##*[![:space:]]}"}"
 	if [[ -n "${override//[[:space:]]/}" ]]; then
 		printf '%s\n' "$override"
 		return 0
@@ -389,6 +391,10 @@ installer_config_dir() {
 			;;
 		linux-*)
 			if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+				if [[ "$XDG_CONFIG_HOME" != /* ]]; then
+					warn 'XDG_CONFIG_HOME must be an absolute path; unset it or set ORPHEUS_CONFIG_DIR.'
+					return 1
+				fi
 				printf '%s/orpheus\n' "$XDG_CONFIG_HOME"
 			else
 				[ -n "${HOME:-}" ] || return 1
@@ -844,7 +850,9 @@ print_summary() {
 		*) deps_status='not inspected' ;;
 	esac
 	printf '%-14s %s\n' 'libraries:' "$deps_status"
-	if [ "$seed_config" -eq 1 ]; then
+	if [[ "$DEPS_STATUS" == broken:* ]]; then
+		config_status='skipped (library check failed)'
+	elif [ "$seed_config" -eq 1 ]; then
 		config_status="created:${CONFIG_CREATED:-none}; kept:${CONFIG_KEPT:-none}"
 	else
 		config_status='skipped (--no-config)'
