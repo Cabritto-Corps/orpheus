@@ -2,26 +2,154 @@ package spotify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	golibrespot "github.com/elxgy/go-librespot"
+	"github.com/elxgy/go-librespot/spclient"
 	spotifyapi "github.com/zmb3/spotify/v2"
 )
 
+const maxDiagnosticBytes = 200
+
+// HTTPStatusError represents a typed non-success HTTP response from Spotify
+// Web API endpoints (both direct PKCE and fallback librespot proxy paths).
+type HTTPStatusError struct {
+	Endpoint   string
+	StatusCode int
+	RetryAfter time.Duration
+	Diagnostic string
+	Err        error
+}
+
+func (e *HTTPStatusError) Error() string {
+	prefix := e.Endpoint
+	if prefix == "" {
+		prefix = "spotify webapi"
+	}
+	if e.Diagnostic != "" {
+		return fmt.Sprintf("%s: status %d: %s", prefix, e.StatusCode, e.Diagnostic)
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("%s: status %d: %v", prefix, e.StatusCode, e.Err)
+	}
+	return fmt.Sprintf("%s: status %d", prefix, e.StatusCode)
+}
+
+func (e *HTTPStatusError) Unwrap() error {
+	if e.StatusCode == http.StatusTooManyRequests && e.RetryAfter > rateLimitMaxWait {
+		return &RateLimitError{RetryAfter: e.RetryAfter}
+	}
+	return e.Err
+}
+
+// NewHTTPStatusError constructs a typed HTTPStatusError from a non-200 response
+// with parsed Retry-After and a bounded, sanitized diagnostic string.
+func NewHTTPStatusError(endpoint string, resp *http.Response, rawBody []byte) error {
+	var statusCode int
+	var retryAfter time.Duration
+	if resp != nil {
+		statusCode = resp.StatusCode
+		retryAfter = ParseRetryAfter(resp.Header)
+	}
+	return &HTTPStatusError{
+		Endpoint:   endpoint,
+		StatusCode: statusCode,
+		RetryAfter: retryAfter,
+		Diagnostic: SanitizeHTTPDiagnostic(rawBody),
+	}
+}
+
+// ParseRetryAfter parses an HTTP Retry-After header (delta-seconds or HTTP-date).
+func ParseRetryAfter(h http.Header) time.Duration {
+	if h == nil {
+		return 0
+	}
+	raw := strings.TrimSpace(h.Get("Retry-After"))
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(raw); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+// SanitizeHTTPDiagnostic extracts a safe, single-line bounded error summary
+// from a Spotify HTTP error body.
+func SanitizeHTTPDiagnostic(rawBody []byte) string {
+	if len(rawBody) == 0 {
+		return ""
+	}
+	var wire struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		ErrorDescription string `json:"error_description"`
+	}
+	text := ""
+	if json.Unmarshal(rawBody, &wire) == nil {
+		text = strings.TrimSpace(wire.Error.Message)
+		if text == "" {
+			text = strings.TrimSpace(wire.ErrorDescription)
+		}
+	}
+	if text == "" {
+		text = strings.TrimSpace(string(rawBody))
+	}
+	var b strings.Builder
+	b.Grow(min(len(text), maxDiagnosticBytes))
+	prevSpace := false
+	for _, r := range text {
+		if r < 0x20 || r == 0x7f {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		prevSpace = r == ' '
+		if b.Len() >= maxDiagnosticBytes {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func IsTransientAPIError(err error) bool {
+	if err == nil {
+		return false
+	}
 	if _, ok := errors.AsType[*RateLimitError](err); ok {
 		return false
+	}
+	if statusErr, ok := errors.AsType[*HTTPStatusError](err); ok {
+		if statusErr.StatusCode == http.StatusTooManyRequests {
+			return statusErr.RetryAfter <= rateLimitMaxWait
+		}
+		return statusErr.StatusCode >= 500
 	}
 	if apiErr, ok := errors.AsType[spotifyapi.Error](err); ok {
 		return apiErr.Status == 429 || apiErr.Status >= 500
 	}
-	if statusErr, ok := errors.AsType[*httpStatusError](err); ok {
-		return statusErr.status == 429 || statusErr.status >= 500
+	if forkHTTP, ok := errors.AsType[*golibrespot.HTTPStatusError](err); ok {
+		return forkHTTP.StatusCode == 429 || forkHTTP.StatusCode >= 500
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "too many requests") || strings.Contains(msg, "rate limit")
+	return false
 }
 
 func IsRateLimitError(err error) bool {
@@ -78,6 +206,12 @@ func RateLimitRetryAfter(err error) (time.Duration, bool) {
 	if rateLimitErr, ok := errors.AsType[*RateLimitError](err); ok {
 		return rateLimitErr.RetryAfter, true
 	}
+	if statusErr, ok := errors.AsType[*HTTPStatusError](err); ok && statusErr.StatusCode == http.StatusTooManyRequests {
+		return statusErr.RetryAfter, true
+	}
+	if spRateErr, ok := errors.AsType[*spclient.RateLimitedError](err); ok {
+		return spRateErr.RetryAfter, true
+	}
 	return 0, false
 }
 
@@ -93,33 +227,39 @@ func RateLimitHint(err error) (string, bool) {
 }
 
 func IsForbidden(err error) bool {
-	var apiErr spotifyapi.Error
-	if errors.As(err, &apiErr) && apiErr.Status == 403 {
+	if err == nil {
+		return false
+	}
+	if apiErr, ok := errors.AsType[spotifyapi.Error](err); ok && apiErr.Status == http.StatusForbidden {
 		return true
 	}
-	var statusErr *httpStatusError
-	if errors.As(err, &statusErr) && statusErr.status == 403 {
+	if statusErr, ok := errors.AsType[*HTTPStatusError](err); ok && statusErr.StatusCode == http.StatusForbidden {
 		return true
 	}
-	return strings.Contains(strings.ToLower(err.Error()), "forbidden")
+	if forkHTTP, ok := errors.AsType[*golibrespot.HTTPStatusError](err); ok && forkHTTP.StatusCode == http.StatusForbidden {
+		return true
+	}
+	return false
 }
 
 func HTTPStatusFromError(err error) (status int, ok bool) {
+	if err == nil {
+		return 0, false
+	}
 	if apiErr, ok := errors.AsType[spotifyapi.Error](err); ok {
 		return apiErr.Status, true
 	}
-	if statusErr, ok := errors.AsType[*httpStatusError](err); ok {
-		return statusErr.status, true
+	if statusErr, ok := errors.AsType[*HTTPStatusError](err); ok {
+		return statusErr.StatusCode, true
+	}
+	if forkHTTP, ok := errors.AsType[*golibrespot.HTTPStatusError](err); ok {
+		return forkHTTP.StatusCode, true
 	}
 	return 0, false
 }
 
 func isRetryableAPIError(err error) bool {
-	if IsTransientAPIError(err) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "too many requests") || strings.Contains(msg, "rate limit")
+	return IsTransientAPIError(err)
 }
 
 func waitForAPIRetry(ctx context.Context, err error, attempt int) error {
@@ -159,13 +299,23 @@ func retryDelayForAPIError(attempt int) time.Duration {
 }
 
 func isRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
 	if _, ok := errors.AsType[*RateLimitError](err); ok {
 		return true
 	}
-	var apiErr spotifyapi.Error
-	if errors.As(err, &apiErr) && apiErr.Status == 429 {
+	if statusErr, ok := errors.AsType[*HTTPStatusError](err); ok && statusErr.StatusCode == http.StatusTooManyRequests {
 		return true
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "too many requests") || strings.Contains(msg, "rate limit")
+	if apiErr, ok := errors.AsType[spotifyapi.Error](err); ok && apiErr.Status == http.StatusTooManyRequests {
+		return true
+	}
+	if forkHTTP, ok := errors.AsType[*golibrespot.HTTPStatusError](err); ok && forkHTTP.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	if _, ok := errors.AsType[*spclient.RateLimitedError](err); ok {
+		return true
+	}
+	return false
 }

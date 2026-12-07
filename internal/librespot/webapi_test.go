@@ -2,7 +2,13 @@ package librespot
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"orpheus/internal/spotify"
 )
@@ -53,4 +59,75 @@ func TestResolveContextImageURLUnsupportedKind(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for unsupported kind")
 	}
+}
+
+func TestFallbackWebAPIReturnsTypedHTTPStatusAndRetryAfter(t *testing.T) {
+	t.Run("long-429", func(t *testing.T) {
+		c := &playlistCatalog{
+			doFunc: func(context.Context, string, string, url.Values, []byte) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Retry-After": []string{"120"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"rate limit exceeded"}}`)),
+				}, nil
+			},
+		}
+		_, err := c.ListUserPlaylistsPage(context.Background(), 0, 50)
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		status, ok := spotify.HTTPStatusFromError(err)
+		if !ok || status != http.StatusTooManyRequests {
+			t.Fatalf("expected typed 429 status, got %d (ok=%t) err=%v", status, ok, err)
+		}
+		wait, ok := spotify.RateLimitRetryAfter(err)
+		if !ok || wait != 120*time.Second {
+			t.Fatalf("expected RetryAfter 120s, got %s (ok=%t)", wait, ok)
+		}
+		if spotify.IsTransientAPIError(err) {
+			t.Fatal("long 429 from fallback catalog must not be transient")
+		}
+		if diag := spotify.DiagnoseError(err); diag.Category != "rate-limit" || !strings.Contains(diag.NextStep, "2m") {
+			t.Fatalf("unexpected diagnosis: %+v", diag)
+		}
+	})
+
+	t.Run("short-429-retriable", func(t *testing.T) {
+		c := &playlistCatalog{
+			doFunc: func(context.Context, string, string, url.Values, []byte) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Retry-After": []string{"3"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"try again"}}`)),
+				}, nil
+			},
+		}
+		_, err := c.ListSavedAlbumsPage(context.Background(), 0, 50)
+		if !spotify.IsRateLimitError(err) || !spotify.IsTransientAPIError(err) {
+			t.Fatalf("expected short 429 to be retriable rate limit, err=%v", err)
+		}
+	})
+
+	t.Run("forbidden-typed", func(t *testing.T) {
+		c := &playlistCatalog{
+			doFunc: func(context.Context, string, string, url.Values, []byte) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusForbidden,
+					Header:     http.Header{},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"insufficient scope"}}`)),
+				}, nil
+			},
+		}
+		_, err := c.ListPlaylistItemsPage(context.Background(), "pl-1", 0, 50)
+		if !spotify.IsForbidden(err) {
+			t.Fatalf("expected typed forbidden error, got %v", err)
+		}
+		var httpErr *spotify.HTTPStatusError
+		if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected *spotify.HTTPStatusError 403, got %v", err)
+		}
+		if diag := spotify.DiagnoseError(err); diag.Category != "scope-error" {
+			t.Fatalf("expected scope-error diagnosis, got %+v", diag)
+		}
+	})
 }
