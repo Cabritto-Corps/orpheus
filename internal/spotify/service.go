@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	golibrespot "github.com/elxgy/go-librespot"
+	"github.com/elxgy/go-librespot/spclient"
 	spotifyapi "github.com/zmb3/spotify/v2"
 	"golang.org/x/oauth2"
 )
@@ -46,14 +48,6 @@ const (
 type Options struct {
 	ItemsHTTPClient *http.Client
 }
-
-type httpStatusError struct {
-	status int
-	err    error
-}
-
-func (e *httpStatusError) Error() string { return e.err.Error() }
-func (e *httpStatusError) Unwrap() error { return e.err }
 
 type Service struct {
 	client           API
@@ -162,100 +156,91 @@ const (
 	ContextKindLikedSongs = "liked-songs"
 )
 
+func diagnoseHTTPStatus(status int, message string, retryAfter time.Duration) ErrorDiagnosis {
+	diag := ErrorDiagnosis{
+		Category:   "api-error",
+		APIStatus:  status,
+		APIMessage: message,
+	}
+	switch {
+	case status == http.StatusTooManyRequests:
+		diag.Category = "rate-limit"
+		diag.NextStep = rateLimitNextStep(retryAfter)
+	case status == http.StatusUnauthorized:
+		diag.Category = "auth-error"
+		diag.NextStep = "re-run orpheus auth login"
+	case status == http.StatusForbidden:
+		if strings.Contains(strings.ToLower(message), "scope") {
+			diag.Category = "scope-error"
+		} else {
+			diag.Category = "forbidden"
+		}
+		diag.NextStep = "re-run orpheus auth login; playback may require Spotify Premium"
+	case status >= 500:
+		diag.Category = "spotify-server-error"
+		diag.NextStep = "retry shortly; server-side Spotify issues are usually transient"
+	}
+	return diag
+}
+
 func DiagnoseError(err error) ErrorDiagnosis {
 	if err == nil {
 		return ErrorDiagnosis{Category: "none"}
 	}
-	msg := strings.ToLower(err.Error())
 
 	switch {
 	case errors.Is(err, ErrNoActiveTrack):
-		return ErrorDiagnosis{
-			Category: "no-active-track",
-		}
-	case errors.Is(err, context.DeadlineExceeded):
-		if strings.Contains(msg, "too many requests") || strings.Contains(msg, "rate limit") {
-			return ErrorDiagnosis{
-				Category: "rate-limit",
-				NextStep: "wait a few seconds and retry",
-			}
-		}
-		return ErrorDiagnosis{
-			Category: "timeout",
-			NextStep: "retry shortly; if recurring, check connectivity and Spotify API limits",
-		}
+		return ErrorDiagnosis{Category: "no-active-track"}
 	case errors.Is(err, context.Canceled):
 		return ErrorDiagnosis{Category: "canceled"}
+	case errors.Is(err, golibrespot.ErrMediaRestricted):
+		return ErrorDiagnosis{
+			Category: "media-restricted",
+			NextStep: "this track is unavailable for your account or region",
+		}
+	case errors.Is(err, golibrespot.ErrNoSupportedFormats):
+		return ErrorDiagnosis{
+			Category: "unsupported-format",
+			NextStep: "this track has no playable audio format",
+		}
 	}
 
 	if rateLimitErr, ok := errors.AsType[*RateLimitError](err); ok {
 		return ErrorDiagnosis{
-			Category: "rate-limit",
-			NextStep: rateLimitNextStep(rateLimitErr.RetryAfter),
+			Category:  "rate-limit",
+			APIStatus: http.StatusTooManyRequests,
+			NextStep:  rateLimitNextStep(rateLimitErr.RetryAfter),
 		}
 	}
-
+	if spRateErr, ok := errors.AsType[*spclient.RateLimitedError](err); ok {
+		return ErrorDiagnosis{
+			Category:  "rate-limit",
+			APIStatus: http.StatusTooManyRequests,
+			NextStep:  rateLimitNextStep(spRateErr.RetryAfter),
+		}
+	}
+	if statusErr, ok := errors.AsType[*HTTPStatusError](err); ok {
+		return diagnoseHTTPStatus(statusErr.StatusCode, statusErr.Diagnostic, statusErr.RetryAfter)
+	}
 	if apiErr, ok := errors.AsType[spotifyapi.Error](err); ok {
-		diag := ErrorDiagnosis{
-			Category:   "api-error",
-			APIStatus:  apiErr.Status,
-			APIMessage: apiErr.Message,
-		}
-		if apiErr.Status == 429 {
-			diag.Category = "rate-limit"
-			diag.NextStep = "wait a few seconds and retry"
-			return diag
-		}
-		if apiErr.Status == 403 {
-			if strings.Contains(strings.ToLower(apiErr.Message), "scope") {
-				diag.Category = "scope-error"
-			} else {
-				diag.Category = "forbidden"
-			}
-			diag.NextStep = "re-run orpheus auth login; playback may require Spotify Premium"
-			return diag
-		}
-		if apiErr.Status >= 500 {
-			diag.Category = "spotify-server-error"
-			diag.NextStep = "retry shortly; server-side Spotify issues are usually transient"
-			return diag
-		}
-		return diag
+		return diagnoseHTTPStatus(apiErr.Status, apiErr.Message, 0)
+	}
+	if forkHTTP, ok := errors.AsType[*golibrespot.HTTPStatusError](err); ok {
+		return diagnoseHTTPStatus(forkHTTP.StatusCode, forkHTTP.Endpoint, 0)
 	}
 
-	switch {
-	case strings.Contains(msg, "too many requests") || strings.Contains(msg, "rate limit"):
+	if errors.Is(err, context.DeadlineExceeded) {
 		return ErrorDiagnosis{
-			Category: "rate-limit",
-			NextStep: "wait a few seconds and retry",
+			Category: "timeout",
+			NextStep: "retry shortly; if recurring, check connectivity and Spotify API limits",
 		}
-	case strings.Contains(msg, "forbidden"):
-		return ErrorDiagnosis{
-			Category: "forbidden",
-			NextStep: "re-run orpheus auth login; playback may require Spotify Premium",
-		}
-	case strings.Contains(msg, "scope"):
-		return ErrorDiagnosis{
-			Category: "scope-error",
-			NextStep: "re-run orpheus auth login",
-		}
-	case strings.Contains(msg, "restricted"):
-		return ErrorDiagnosis{
-			Category: "device-restricted",
-			NextStep: "use a non-restricted playback device",
-		}
-	case strings.Contains(msg, "no active device") || strings.Contains(msg, "active device"):
-		return ErrorDiagnosis{
-			Category: "no-active-device",
-			NextStep: "open Spotify on the target device, then retry",
-		}
-	case strings.Contains(msg, "timeout") || strings.Contains(msg, "tempor"):
+	}
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 		return ErrorDiagnosis{
 			Category: "timeout",
 			NextStep: "retry shortly; if recurring, check connectivity",
 		}
 	}
-
 	if IsTransientAPIError(err) {
 		return ErrorDiagnosis{
 			Category: "transient-api-error",
@@ -348,11 +333,9 @@ func (t *rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error
 			return resp, nil
 		}
 
-		delay := rateLimitRetryDelay
-		if raw := resp.Header.Get("Retry-After"); raw != "" {
-			if secs, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 32); parseErr == nil && secs > 0 {
-				delay = time.Duration(secs) * time.Second
-			}
+		delay := ParseRetryAfter(resp.Header)
+		if delay <= 0 {
+			delay = rateLimitRetryDelay
 		}
 
 		_, _ = io.Copy(io.Discard, resp.Body)

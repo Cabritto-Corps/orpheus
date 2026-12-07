@@ -123,3 +123,16 @@ func DecodeWebAPIJSON(resp *http.Response, successStatus int, out any, statusErr
 	}
 	return nil
 }
+
+// DecodeWebAPIResponse decodes a 200 OK JSON body or returns a typed
+// *HTTPStatusError with parsed Retry-After and bounded sanitized diagnostic.
+func DecodeWebAPIResponse(resp *http.Response, endpoint string, out any) error {
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return NewHTTPStatusError(endpoint, resp, body)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("decode %s: %w", endpoint, err)
+	}
+	return nil
+}
