@@ -12,7 +12,7 @@ Prebuilt binaries are published for Linux (x86_64) and macOS (arm64):
 curl -fsSL https://raw.githubusercontent.com/Cabritto-Corps/orpheus/main/install.sh | bash
 ```
 
-The installer verifies the release SHA-256 checksum, installs the binary to `~/.local/bin`, adds that directory to your shell startup file when needed, and seeds starter `config.json`, `theme.json`, `keys.json`, and `.env` files under `~/.config/orpheus` without overwriting existing files. Useful options:
+The installer verifies the release SHA-256 checksum, installs the binary to `~/.local/bin`, adds that directory to your shell startup file when needed, and seeds starter `config.json`, `theme.json`, `keys.json`, and `.env` files in Orpheus's platform config directory without overwriting existing files. This is `$XDG_CONFIG_HOME/orpheus` (or `~/.config/orpheus`) on Linux and `~/Library/Application Support/orpheus` on macOS; `ORPHEUS_CONFIG_DIR` overrides it. Useful options:
 
 - `bash -s -- --bin-dir <dir>` to choose another directory
 - `bash -s -- --version vX.Y.Z` to pin a release
@@ -74,11 +74,11 @@ On Linux, missing ALSA/FLAC/Ogg/Vorbis libraries are detected with `ldd` and the
 | **Queue** | | |
 | Queue panel | upcoming tracks with index, artist and duration | `↑` / `↓` to browse |
 | Play from queue | start any row | `enter` |
-| Remove row | drop a track from the queue | `x` |
+| Remove row | drop a track from the queue | `x` / `d` |
 | Reorder | move a row up / down | `[` / `]` |
 | Auto top-up | when the queue runs out, the rest of the playlist is pulled in | — |
 | **Setup & settings** | | |
-| Settings | crossfade, audio cache, theme, keybinds | `o` |
+| Settings | crossfade, audio cache, theme, theme options, keybinds, image style | `o` |
 | Custom keybinds | change every keybind from the settings modal, saved to disk | — |
 | Theming | 11 presets plus full customization: colors, backgrounds, glyphs, typography, covers ([theming](docs/theming.md)) | — |
 | Help | every keybind, live from your config | `?` |
@@ -91,7 +91,7 @@ On Linux, missing ALSA/FLAC/Ogg/Vorbis libraries are detected with `ldd` and the
 
 Every keybind can be changed in settings (`o` → Keybinds).
 
-In Search, results update as you type. Use `↑` / `↓` to browse (`pgup` / `pgdn` page) and `enter` to play.
+In Search, results update as you type. Use `↑` / `↓` to browse; `pgup` / `pgdn` page when those keys are not claimed by your key bindings. Press `enter` to play.
 Playing a song in Search or Recents keeps the list open so you can choose another; albums
 open Player, and artists offer a choice between shuffled artist tracks and an artist station.
 `tab` switches tabs, and `/` focuses the search field again after `esc`.
@@ -111,7 +111,7 @@ make build
 After changing the source, rebuild and restart **`./orpheus`**. Running an older
 installed `orpheus` from your PATH will not include the changes in your checkout.
 
-Follow the [initial setup tutorial](tutorial.md) to create a Spotify app and set `SPOTIFY_CLIENT_ID` (Spotify Premium is required). Then run `./orpheus auth login` and `./orpheus`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the platform-specific build dependencies, tests, and pull request workflow.
+Follow the [initial setup tutorial](tutorial.md) to create a Spotify app and set your personal `SPOTIFY_CLIENT_ID` (Spotify Premium is required). On a fresh launch, Orpheus can guide you through entering the Client ID and authorizing the Web API from the app. The Web API catalog and playback engine use separate sign-ins and credential files. Run `orpheus check` for local config warnings, credential-file presence, and catalog API diagnostics when a token exists; file presence does not confirm credential validity or playback readiness. `orpheus --version` (also `-v` or `version`) prints the build version. See [CONTRIBUTING.md](CONTRIBUTING.md) for the platform-specific build dependencies, tests, and pull request workflow.
 
 ### Thanks
 
