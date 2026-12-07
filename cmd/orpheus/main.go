@@ -486,10 +486,8 @@ func runLibrespotTUI() (err error) {
 	} else {
 		oauthCtx := context.WithValue(ctx, oauth2.HTTPClient, oauthHTTPClient())
 		baseTS := authMgr.TokenSource(oauthCtx, token)
-		ts := auth.NewNotifyingTokenSourceWithInitial(baseTS, func(t *oauth2.Token) {
-			if saveErr := authMgr.SaveToken(t); saveErr != nil {
-				slog.Warn("failed saving refreshed spotify token", "error", saveErr)
-			}
+		ts := auth.NewPersistingTokenSource(baseTS, authMgr.SaveToken, func(saveErr error) {
+			slog.Warn("failed saving refreshed spotify token", "error", auth.RedactTokenError(saveErr, token.AccessToken, token.RefreshToken))
 		}, token.AccessToken)
 		spotifyClient := spotify.NewClient(oauthCtx, ts)
 		catalog = spotify.NewService(spotifyClient, spotify.Options{
