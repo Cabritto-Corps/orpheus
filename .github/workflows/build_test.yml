@@ -76,6 +76,15 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libflac-dev libogg-dev libvorbis-dev
 
+      - name: Install golangci-lint for formatting check
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.11.3
+          install-only: true
+
+      - name: Check formatting
+        run: golangci-lint fmt --diff
+
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
