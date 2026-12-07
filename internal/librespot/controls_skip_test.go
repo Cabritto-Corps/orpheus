@@ -134,6 +134,8 @@ func newSkipTestPlayer(t *testing.T, pl *player.Player, uris []string) (*AppPlay
 	}
 
 	updates := make(chan *PlaybackStateUpdate, 8)
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	t.Cleanup(baseCancel)
 	p := &AppPlayer{
 		runtime: &Runtime{
 			Log:             noopLogger{},
@@ -141,7 +143,8 @@ func newSkipTestPlayer(t *testing.T, pl *player.Player, uris []string) (*AppPlay
 			PlaybackStateCh: updates,
 		},
 		sess:                fakeSession{events: noopEventManager{}},
-		baseCtx:             context.Background(),
+		baseCtx:             baseCtx,
+		ownerCancel:         baseCancel,
 		player:              pl,
 		volumeUpdate:        make(chan float32, 1),
 		prefetchTimer:       time.NewTimer(time.Hour),

@@ -162,11 +162,13 @@ func attachPlayerBackend(ctx context.Context, logger forkspotify.Logger, cfg *li
 	if err != nil {
 		return playerBackend{}, err
 	}
-	appPlayer, err := librespot.NewAppPlayer(ctx, runtime, sess.Session)
+	runCtx, runCancel := context.WithCancel(ctx)
+	appPlayer, err := librespot.NewAppPlayer(runCtx, runtime, sess.Session)
 	if err != nil {
+		runCancel()
 		return playerBackend{}, err
 	}
-	go appPlayer.Run(ctx, tuiCmdCh)
+	go appPlayer.Run(runCtx, tuiCmdCh)
 
 	var upgrade spotify.PlaylistCatalog
 	if baseCatalog == nil {
@@ -174,6 +176,7 @@ func attachPlayerBackend(ctx context.Context, logger forkspotify.Logger, cfg *li
 	}
 	return playerBackend{
 		Cleanup: func() {
+			runCancel()
 			appPlayer.Close()
 			sess.Close()
 		},

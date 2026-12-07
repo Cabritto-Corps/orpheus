@@ -190,6 +190,9 @@ func (p *AppPlayer) resolveQueueMetadataBatch(ctx context.Context, uris []string
 	if len(uris) == 0 {
 		return false
 	}
+	if p.metaBatchFetch == nil && (p.sess == nil || p.sess.Spclient() == nil) {
+		return false
+	}
 	changed := false
 	var failed []string
 	for start := 0; start < len(uris); start += queueMetaBatchChunk {
@@ -218,7 +221,7 @@ func (p *AppPlayer) resolveQueueMetadataBatch(ctx context.Context, uris []string
 }
 
 func (p *AppPlayer) scheduleQueueMetaRetry(uris []string) {
-	if p == nil || len(uris) == 0 {
+	if p == nil || len(uris) == 0 || p.ownerContext().Err() != nil {
 		return
 	}
 	if !p.queueMetaRetryArmed.CompareAndSwap(false, true) {
@@ -234,8 +237,10 @@ func (p *AppPlayer) scheduleQueueMetaRetry(uris []string) {
 	p.queueMetaRetriesLeft.Add(-1)
 	delay := queueMetaRetryDelay
 	go func() {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
 		select {
-		case <-time.After(delay):
+		case <-timer.C:
 		case <-p.ownerContext().Done():
 			p.queueMetaRetryArmed.Store(false)
 			return
@@ -253,7 +258,7 @@ func (p *AppPlayer) resolveQueueMetadataChunk(ctx context.Context, uris []string
 	}
 	fetch := p.metaBatchFetch
 	if fetch == nil {
-		if p.sess == nil {
+		if p.sess == nil || p.sess.Spclient() == nil {
 			return false
 		}
 		fetch = func(ctx context.Context, uris []string) (map[string]spclient.ResolvedEntry, error) {

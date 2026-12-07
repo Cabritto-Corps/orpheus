@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -19,6 +20,7 @@ import (
 	"github.com/elxgy/go-librespot/dealer"
 	"github.com/elxgy/go-librespot/player"
 	connectpb "github.com/elxgy/go-librespot/proto/spotify/connectstate"
+	playerpb "github.com/elxgy/go-librespot/proto/spotify/player"
 	"github.com/elxgy/go-librespot/spclient"
 	"github.com/elxgy/go-librespot/tracks"
 	"google.golang.org/protobuf/proto"
@@ -37,6 +39,11 @@ const (
 
 	stateReconcileInterval = 30 * time.Second
 
+	pendingResultRetryDelay = 50 * time.Millisecond
+
+	// transferSeekTolerance bounds acceptable clock drift before a Jam continuation seeks.
+	transferSeekTolerance = 3 * time.Second
+
 	// deadTrackMemoryCap bounds session memory of permanently unplayable URIs;
 	// oldest-first eviction keeps it tiny.
 	deadTrackMemoryCap = 128
@@ -53,7 +60,10 @@ type sessionAPI interface {
 type AppPlayer struct {
 	runtime *Runtime
 	sess    sessionAPI
-	baseCtx context.Context
+
+	ownerMu     sync.RWMutex
+	baseCtx     context.Context
+	ownerCancel context.CancelFunc
 
 	stop       chan struct{}
 	runDone    chan struct{}
@@ -64,34 +74,59 @@ type AppPlayer struct {
 	initialVolumeOnce sync.Once
 	volumeUpdate      chan float32
 
-	spotConnId string
+	spotConnId    string
+	connGen       uint64
+	latestConnGen atomic.Uint64
 
 	suppressEmit bool
 
 	prodInfo   *ap.ProductInfo
 	prodInfoMu sync.RWMutex
 
-	state           *State
-	primaryStream   *player.Stream
-	secondaryStream *player.Stream
+	state                   *State
+	primaryStream           *player.Stream
+	installedStream         *player.Stream
+	secondaryStream         *player.Stream
+	secondaryStreamStagedAt time.Time
+	activeStreamGen         uint64
+
+	// outputOpMu serializes SetPrimaryStream / output recreation without touching Run state.
+	outputOpMu sync.Mutex
 
 	// autoplaySourceContextURI remembers the playlist/track context that
 	// produced a Spotify autoplay station so subsequent station rollovers can
 	// request more recommendations from the same source.
 	autoplaySourceContextURI string
 
-	prefetchTimer       *time.Timer
-	shuffleRefreshTimer *time.Timer
-	connectStateTimer   *time.Timer
-	queueTopUpTimer     *time.Timer
-	queueTopUpInFlight  bool
-	topUpSuppressArm    bool
-	prefetchJobs        chan prefetchJob
-	prefetchDone        chan prefetchResult
+	prefetchTimer           *time.Timer
+	shuffleRefreshTimer     *time.Timer
+	connectStateTimer       *time.Timer
+	queueTopUpTimer         *time.Timer
+	pendingResultRetryTimer *time.Timer
+	queueTopUpInFlight      bool
+	topUpSuppressArm        bool
+	prefetchJobs            chan prefetchJob
+	prefetchDone            chan prefetchResult
+
+	loadGen             uint64
+	latestLoadGen       atomic.Uint64
+	activeLoadCancel    context.CancelFunc
+	activeLoadDealerReq *dealer.Request
+	loadJobs            chan loadJob
+	loadDone            chan loadOpResult
+
+	listGen           uint64
+	pageFetchInFlight bool
+	activePageCancel  context.CancelFunc
+	pendingPageAction *pendingPageAction
+	pageJobs          chan pageFetchJob
+	pageDone          chan pageFetchResult
+
+	volumePersistJobs chan uint32
 
 	pendingConnectPut    bool
 	pendingConnectReason connectpb.PutStateReason
-	connectPutJobs       chan connectPutJob
+	connectPutLane       *connectPutLane
 
 	// queueMetaUpdated carries background metadata-batch completions to
 	// Run: the resolving goroutine must never emit (state is Run-owned).
@@ -105,10 +140,19 @@ type AppPlayer struct {
 	queueMetaCache *cache.LRU[string, PlaybackStateQueueEntry]
 	queueMetaMu    sync.RWMutex
 
-	// metaBatchFetch overrides the spclient metadata batch in tests.
-	metaBatchFetch func(ctx context.Context, uris []string) (map[string]spclient.ResolvedEntry, error)
-	// newStreamFn overrides player.NewStream in tests.
-	newStreamFn func(ctx context.Context, id golibrespot.SpotifyId, pos int64) (*player.Stream, error)
+	// Test hooks for deterministic fault-injection without live Spotify services.
+	metaBatchFetch        func(ctx context.Context, uris []string) (map[string]spclient.ResolvedEntry, error)
+	newStreamFn           func(ctx context.Context, id golibrespot.SpotifyId, pos int64) (*player.Stream, error)
+	resolveContextFn      func(ctx context.Context, uri string) (*connectpb.Context, error)
+	resolveAutoplayFn     func(ctx context.Context, req *playerpb.AutoplayContextRequest) (*connectpb.Context, error)
+	resolveTrackListFn    func(ctx context.Context, spotCtx *connectpb.Context) (*tracks.List, error)
+	putConnectStateFn     func(ctx context.Context, job connectPutJob) error
+	persistVolumeFn       func(vol uint32) error
+	testSkipDealerConnect bool
+	testApRecv            <-chan ap.Packet
+	testMsgRecv           <-chan dealer.Message
+	testReqRecv           <-chan dealer.Request
+
 	// queueHeadWarmInFlight collapses overlapping head-image resolutions.
 	queueHeadWarmInFlight atomic.Bool
 	// queueSweepWarmInFlight collapses overlapping beyond-head sweeps.
@@ -122,9 +166,15 @@ type AppPlayer struct {
 	connectionLostEmitted atomic.Bool
 	endGuardFailures      int
 	lastDroppedPlayback   uint64
-	// terminalErrActive latches an unrecovered terminal error so reconcile cannot wipe its guidance.
-	// Set on Error-only pushes; cleared by a committed load or dealer reconnect.
-	terminalErrActive bool
+
+	opGen               uint64
+	stateGen            uint64
+	terminalErrActive   bool
+	terminalErr         string
+	terminalErrOpGen    uint64
+	terminalErrReqToken int
+	pendingRetryErr     *PlaybackStateUpdate
+	pendingResultRetry  bool
 
 	stopRecoveryURI      string
 	stopRecoveryFailures int
@@ -137,18 +187,107 @@ type AppPlayer struct {
 	outputRecreateOnPlay bool
 }
 
-func (p *AppPlayer) setRunContext(ctx context.Context) {
-	if ctx == nil {
+func (p *AppPlayer) setRunContext(ctx context.Context, cancel context.CancelFunc) {
+	if p == nil {
 		return
 	}
-	p.baseCtx = ctx
+	p.ownerMu.Lock()
+	if ctx != nil {
+		p.baseCtx = ctx
+	}
+	p.ownerCancel = cancel
+	p.ownerMu.Unlock()
 }
 
 func (p *AppPlayer) ownerContext() context.Context {
-	if p == nil || p.baseCtx == nil {
+	if p == nil {
 		return context.Background()
 	}
-	return p.baseCtx
+	p.ownerMu.RLock()
+	ctx := p.baseCtx
+	p.ownerMu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (p *AppPlayer) cancelOwner() {
+	if p == nil {
+		return
+	}
+	p.ownerMu.RLock()
+	cancel := p.ownerCancel
+	p.ownerMu.RUnlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (p *AppPlayer) nextOpGen() uint64 {
+	p.opGen++
+	return p.opGen
+}
+
+func (p *AppPlayer) nextStateGen() uint64 {
+	p.stateGen++
+	return p.stateGen
+}
+
+func (p *AppPlayer) clearTerminalError() {
+	p.terminalErrActive = false
+	p.terminalErr = ""
+	p.terminalErrOpGen = 0
+	p.terminalErrReqToken = 0
+	p.pendingRetryErr = nil
+}
+
+func (p *AppPlayer) setTerminalError(opGen uint64, reqToken int, msg string) {
+	p.terminalErrActive = true
+	p.terminalErr = msg
+	p.terminalErrOpGen = opGen
+	p.terminalErrReqToken = reqToken
+}
+
+func (p *AppPlayer) emitAuthoritativeUpdate(u *PlaybackStateUpdate) bool {
+	if p == nil || p.runtime == nil || u == nil {
+		return true
+	}
+	u.StateGen = p.nextStateGen()
+	if u.OpGen == 0 {
+		u.OpGen = p.opGen
+	}
+	if u.EmittedAt.IsZero() {
+		u.EmittedAt = time.Now()
+	}
+	if p.runtime.TryEmitPlaybackState(u) {
+		return true
+	}
+	p.pendingResultRetry = true
+	if u.Error != "" {
+		copyErr := *u
+		p.pendingRetryErr = &copyErr
+	}
+	stopAndResetTimer(p.pendingResultRetryTimer, pendingResultRetryDelay)
+	return false
+}
+
+// emitCommandFailure publishes the latest valid authoritative snapshot followed by
+// a correlated error snapshot, retaining terminal failures across channel drops.
+func (p *AppPlayer) emitCommandFailure(opGen uint64, reqToken int, msg string, terminal bool) {
+	if terminal {
+		p.setTerminalError(opGen, reqToken, msg)
+	}
+	p.emitPlaybackStateLight()
+	errUpdate := p.buildPlaybackStateUpdate(false)
+	if errUpdate == nil {
+		errUpdate = &PlaybackStateUpdate{}
+	}
+	errUpdate.Error = msg
+	errUpdate.OpGen = opGen
+	errUpdate.ReqToken = reqToken
+	errUpdate.TerminalError = terminal
+	p.emitAuthoritativeUpdate(errUpdate)
 }
 
 type prefetchJob struct {
@@ -245,20 +384,36 @@ func (p *AppPlayer) handleAccesspointPacket(pktType ap.PacketType, payload []byt
 }
 
 func (p *AppPlayer) handleDealerMessage(ctx context.Context, msg dealer.Message) error {
-	ctx, cancel := context.WithTimeout(ctx, spclientTimeout)
-	defer cancel()
 	if strings.HasPrefix(msg.Uri, "hm://pusher/v1/connections/") {
 		p.spotConnId = msg.Headers["Spotify-Connection-Id"]
+		p.connGen++
+		p.latestConnGen.Store(p.connGen)
 		// A fresh dealer connection ends the previous loss episode.
 		p.connectionLostEmitted.Store(false)
-		p.terminalErrActive = false
-		if err := p.putConnectState(ctx, connectpb.PutStateReason_NEW_DEVICE); err != nil {
-			return fmt.Errorf("failed initial state put: %w", err)
+		p.clearTerminalError()
+		if p.connectPutLane != nil {
+			p.enqueueConnectStateImmediate(connectpb.PutStateReason_NEW_DEVICE)
+		} else {
+			putCtx, cancel := context.WithTimeout(ctx, spclientTimeout)
+			err := p.putConnectState(putCtx, connectpb.PutStateReason_NEW_DEVICE)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("failed initial state put: %w", err)
+			}
 		}
 		if !p.runtime.Cfg.ExternalVolume && len(p.runtime.Cfg.MixerDevice) == 0 {
 			p.initialVolumeOnce.Do(func() {
-				if lastVolume := p.runtime.State.LastVolume; !p.runtime.Cfg.IgnoreLastVolume && lastVolume != nil {
-					p.updateVolume(*lastVolume)
+				var lastVol *uint32
+				if p.runtime.State != nil {
+					p.runtime.State.Lock()
+					if p.runtime.State.LastVolume != nil {
+						v := *p.runtime.State.LastVolume
+						lastVol = &v
+					}
+					p.runtime.State.Unlock()
+				}
+				if !p.runtime.Cfg.IgnoreLastVolume && lastVol != nil {
+					p.updateVolume(*lastVol)
 				} else {
 					p.updateVolume(p.runtime.Cfg.InitialVolume * player.MaxStateVolume / p.runtime.Cfg.VolumeSteps)
 				}
@@ -294,137 +449,24 @@ func (p *AppPlayer) handleDealerMessage(ctx context.Context, msg dealer.Message)
 }
 
 func (p *AppPlayer) handlePlayerCommand(ctx context.Context, req dealer.RequestPayload) error {
+	return p.handlePlayerCommandWithReply(ctx, req, nil)
+}
+
+func (p *AppPlayer) handlePlayerCommandWithReply(ctx context.Context, req dealer.RequestPayload, dealerReq *dealer.Request) error {
 	p.state.lastCommand = &req
 	switch req.Command.Endpoint {
 	case "transfer":
-		if len(req.Command.Data) == 0 {
-			return nil
-		}
-		var transferState connectpb.TransferState
-		if err := proto.Unmarshal(req.Command.Data, &transferState); err != nil {
-			return fmt.Errorf("failed unmarshalling TransferState: %w", err)
-		}
-		if transferState.CurrentSession == nil || transferState.CurrentSession.Context == nil {
-			return fmt.Errorf("transfer state without current session context")
-		}
-		if transferState.Options == nil {
-			transferState.Options = &connectpb.ContextPlayerOptions{}
-		}
-		if transferState.Playback == nil {
-			return fmt.Errorf("transfer state without playback")
-		}
-		p.state.lastTransferTimestamp = transferState.Playback.Timestamp
-		ctxTracks, err := tracks.NewTrackListFromContext(ctx, p.runtime.Log, p.sess.Spclient(), transferState.CurrentSession.Context, 0)
-		if err != nil {
-			return fmt.Errorf("failed creating track list: %w", err)
-		}
-		if sessId := transferState.CurrentSession.OriginalSessionId; sessId != nil {
-			p.state.player.SessionId = *sessId
-		} else {
-			sessionId := make([]byte, 16)
-			if _, err := rand.Read(sessionId); err != nil {
-				p.runtime.Log.WithError(err).Warn("failed generating session ID")
-			}
-			p.state.player.SessionId = base64.StdEncoding.EncodeToString(sessionId)
-		}
-		p.state.setActive(true)
-		p.state.player.IsPlaying = false
-		p.state.player.IsBuffering = false
-		p.state.player.Options = transferState.Options
-		pause := transferState.Playback.IsPaused && req.Command.Options.RestorePaused != "resume"
-		p.state.player.Timestamp = transferState.Playback.Timestamp
-		p.state.player.PositionAsOfTimestamp = int64(transferState.Playback.PositionAsOfTimestamp)
-		golibrespot.SetPaused(p.state.player, pause)
-		p.state.player.PlayOrigin = transferState.CurrentSession.PlayOrigin
-		if p.state.player.PlayOrigin == nil {
-			p.state.player.PlayOrigin = &connectpb.PlayOrigin{}
-		}
-		p.state.player.PlayOrigin.DeviceIdentifier = req.SentByDeviceId
-		p.state.player.ContextUri = transferState.CurrentSession.Context.Uri
-		p.state.player.ContextUrl = transferState.CurrentSession.Context.Url
-		p.state.player.ContextRestrictions = transferState.CurrentSession.Context.Restrictions
-		p.state.player.Suppressions = transferState.CurrentSession.Suppressions
-		p.state.player.ContextMetadata = map[string]string{}
-		maps.Copy(p.state.player.ContextMetadata, transferState.CurrentSession.Context.Metadata)
-		maps.Copy(p.state.player.ContextMetadata, ctxTracks.Metadata())
-		contextSpotType := golibrespot.InferSpotifyIdTypeFromContextUri(p.state.player.ContextUri)
-		// Unnamed transfer tracks start from the top (ContextTrackToProvidedTrack panics otherwise).
-		if current := transferState.Playback.CurrentTrack; current != nil && (len(current.Uri) > 0 || len(current.Gid) > 0) {
-			currentTrack := golibrespot.ContextTrackToProvidedTrack(contextSpotType, current)
-			if err := ctxTracks.TrySeek(ctx, tracks.ProvidedTrackComparator(contextSpotType, currentTrack)); err != nil {
-				return fmt.Errorf("failed seeking to track: %w", err)
-			}
-		}
-		if err := ctxTracks.ToggleShuffle(ctx, transferState.Options.ShufflingContext); err != nil {
-			return fmt.Errorf("failed shuffling context")
-		}
-		p.state.queueID = 0
-		if transferState.Queue != nil {
-			for _, track := range transferState.Queue.Tracks {
-				if track.Uid == "" || track.Uid[0] != 'q' {
-					continue
-				}
-				n, err := strconv.ParseUint(track.Uid[1:], 10, 64)
-				if err != nil {
-					continue
-				}
-				p.state.queueID = max(p.state.queueID, n)
-			}
-			for _, track := range transferState.Queue.Tracks {
-				ctxTracks.AddToQueue(track)
-			}
-			ctxTracks.SetPlayingQueue(transferState.Queue.IsPlayingQueue)
-		}
-		p.state.tracks = ctxTracks
-		p.syncPlayerTrackState(ctxTracks, nil)
-		p.resetQueueMetaForContext()
-		p.resetPlaybackCaches(true)
-		if err := p.loadCurrentTrack(ctx, pause, true); err != nil {
-			return fmt.Errorf("failed loading current track (transfer): %w", err)
-		}
-		p.scheduleQueueTopUp()
-		return nil
+		return p.handleTransferCommand(ctx, req, dealerReq)
 	case "play":
-		if req.Command.Context == nil {
-			return fmt.Errorf("play command without context")
-		}
-		p.state.setActive(true)
-		p.state.player.PlayOrigin = req.Command.PlayOrigin
-		if p.state.player.PlayOrigin == nil {
-			p.state.player.PlayOrigin = &connectpb.PlayOrigin{}
-		}
-		p.state.player.PlayOrigin.DeviceIdentifier = req.SentByDeviceId
-		p.state.player.Suppressions = req.Command.Options.Suppressions
-		if p.state.player.Options == nil {
-			p.state.player.Options = &connectpb.ContextPlayerOptions{}
-		}
-		if req.Command.Options.PlayerOptionsOverride != nil {
-			p.state.player.Options.ShufflingContext = req.Command.Options.PlayerOptionsOverride.ShufflingContext
-			p.state.player.Options.RepeatingTrack = req.Command.Options.PlayerOptionsOverride.RepeatingTrack
-			p.state.player.Options.RepeatingContext = req.Command.Options.PlayerOptionsOverride.RepeatingContext
-		}
-		var skipTo skipToFunc
-		if len(req.Command.Options.SkipTo.TrackUri) > 0 || len(req.Command.Options.SkipTo.TrackUid) > 0 || req.Command.Options.SkipTo.TrackIndex > 0 {
-			index := -1
-			skipTo = func(track *connectpb.ContextTrack) bool {
-				if len(req.Command.Options.SkipTo.TrackUid) > 0 && req.Command.Options.SkipTo.TrackUid == track.Uid {
-					return true
-				}
-				if len(req.Command.Options.SkipTo.TrackUri) > 0 && req.Command.Options.SkipTo.TrackUri == track.Uri {
-					return true
-				}
-				if req.Command.Options.SkipTo.TrackIndex != 0 && len(req.Command.Options.SkipTo.TrackUri) == 0 && len(req.Command.Options.SkipTo.TrackUid) == 0 {
-					index += 1
-					return index == req.Command.Options.SkipTo.TrackIndex
-				}
-				return false
-			}
-		}
-		return p.loadContext(ctx, req.Command.Context, skipTo, req.Command.Options.InitiallyPaused, true)
+		return p.handleRemotePlayCommand(ctx, req, dealerReq)
 	case "pause":
-		return p.pause(ctx)
+		err := p.pause(ctx)
+		replyDealer(dealerReq, err == nil)
+		return err
 	case "resume":
-		return p.play(ctx)
+		err := p.play(ctx)
+		replyDealer(dealerReq, err == nil)
+		return err
 	case "seek_to":
 		var position int64
 		switch req.Command.Relative {
@@ -437,27 +479,43 @@ func (p *AppPlayer) handlePlayerCommand(ctx context.Context, req dealer.RequestP
 				position = int64(pos)
 			} else {
 				p.runtime.Log.Warnf("unsupported seek_to position type: %T", req.Command.Value)
+				replyDealer(dealerReq, true)
 				return nil
 			}
 		default:
 			p.runtime.Log.Warnf("unsupported seek_to relative position: %s", req.Command.Relative)
+			replyDealer(dealerReq, true)
 			return nil
 		}
 		if err := p.seek(ctx, position); err != nil {
+			replyDealer(dealerReq, false)
 			return fmt.Errorf("failed seeking stream: %w", err)
 		}
+		replyDealer(dealerReq, true)
 		return nil
 	case "skip_prev":
-		return p.skipPrev(ctx, req.Command.Options.AllowSeeking)
+		if p.asyncEnabled() {
+			return p.skipPrevAsync(req.Command.Options.AllowSeeking, p.nextOpGen(), 0, dealerReq)
+		}
+		err := p.skipPrev(ctx, req.Command.Options.AllowSeeking)
+		replyDealer(dealerReq, err == nil)
+		return err
 	case "skip_next":
-		return p.skipNext(ctx, req.Command.Track)
+		if p.asyncEnabled() {
+			return p.skipNextAsync(req.Command.Track, p.nextOpGen(), 0, dealerReq)
+		}
+		err := p.skipNext(ctx, req.Command.Track)
+		replyDealer(dealerReq, err == nil)
+		return err
 	case "update_context":
 		if req.Command.Context == nil {
 			p.runtime.Log.Warn("ignoring context update without context")
+			replyDealer(dealerReq, true)
 			return nil
 		}
 		if req.Command.Context.Uri != p.state.player.ContextUri {
 			p.runtime.Log.Warnf("ignoring context update for wrong uri: %s", req.Command.Context.Uri)
+			replyDealer(dealerReq, true)
 			return nil
 		}
 		p.state.player.ContextRestrictions = req.Command.Context.Restrictions
@@ -466,51 +524,529 @@ func (p *AppPlayer) handlePlayerCommand(ctx context.Context, req dealer.RequestP
 		}
 		maps.Copy(p.state.player.ContextMetadata, req.Command.Context.Metadata)
 		p.updateState()
+		replyDealer(dealerReq, true)
 		return nil
 	case "set_repeating_context":
 		val, ok := req.Command.Value.(bool)
 		if !ok {
 			p.runtime.Log.Warnf("unsupported set_repeating_context value type: %T", req.Command.Value)
+			replyDealer(dealerReq, true)
 			return nil
 		}
-		return p.setOptions(ctx, &val, nil, nil, nil)
+		return p.applySetOptions(ctx, &val, nil, nil, nil, 0, dealerReq)
 	case "set_repeating_track":
 		val, ok := req.Command.Value.(bool)
 		if !ok {
 			p.runtime.Log.Warnf("unsupported set_repeating_track value type: %T", req.Command.Value)
+			replyDealer(dealerReq, true)
 			return nil
 		}
-		return p.setOptions(ctx, nil, &val, nil, nil)
+		return p.applySetOptions(ctx, nil, &val, nil, nil, 0, dealerReq)
 	case "set_shuffling_context":
 		val, ok := req.Command.Value.(bool)
 		if !ok {
 			p.runtime.Log.Warnf("unsupported set_shuffling_context value type: %T", req.Command.Value)
+			replyDealer(dealerReq, true)
 			return nil
 		}
-		return p.setOptions(ctx, nil, nil, &val, nil)
+		return p.applySetOptions(ctx, nil, nil, &val, nil, 0, dealerReq)
 	case "set_options":
-		return p.setOptions(ctx, req.Command.RepeatingContext, req.Command.RepeatingTrack, req.Command.ShufflingContext, req.Command.Modes)
+		return p.applySetOptions(ctx, req.Command.RepeatingContext, req.Command.RepeatingTrack, req.Command.ShufflingContext, req.Command.Modes, 0, dealerReq)
 	case "set_queue":
 		p.setQueue(ctx, req.Command.PrevTracks, req.Command.NextTracks)
+		replyDealer(dealerReq, true)
 		return nil
 	case "add_to_queue":
 		p.addToQueue(ctx, req.Command.Track)
+		replyDealer(dealerReq, true)
 		return nil
 	default:
+		replyDealer(dealerReq, false)
 		return fmt.Errorf("unsupported player command: %s", req.Command.Endpoint)
 	}
 }
 
-func (p *AppPlayer) handleDealerRequest(ctx context.Context, req dealer.Request) error {
-	ctx, cancel := context.WithTimeout(ctx, contextResolveTimeout)
-	defer cancel()
-	switch req.MessageIdent {
-	case "hm://connect-state/v1/player/command":
-		return p.handlePlayerCommand(ctx, req.Payload)
-	default:
-		p.runtime.Log.Warnf("unknown dealer request: %s", req.MessageIdent)
+func replyDealer(req *dealer.Request, ok bool) {
+	if req != nil {
+		req.Reply(ok)
+	}
+}
+
+func (p *AppPlayer) handleRemotePlayCommand(ctx context.Context, req dealer.RequestPayload, dealerReq *dealer.Request) error {
+	if req.Command.Context == nil {
+		replyDealer(dealerReq, false)
+		return fmt.Errorf("play command without context")
+	}
+	p.state.setActive(true)
+	p.state.player.PlayOrigin = req.Command.PlayOrigin
+	if p.state.player.PlayOrigin == nil {
+		p.state.player.PlayOrigin = &connectpb.PlayOrigin{}
+	}
+	p.state.player.PlayOrigin.DeviceIdentifier = req.SentByDeviceId
+	p.state.player.Suppressions = req.Command.Options.Suppressions
+	if p.state.player.Options == nil {
+		p.state.player.Options = &connectpb.ContextPlayerOptions{}
+	}
+	if req.Command.Options.PlayerOptionsOverride != nil {
+		p.state.player.Options.ShufflingContext = req.Command.Options.PlayerOptionsOverride.ShufflingContext
+		p.state.player.Options.RepeatingTrack = req.Command.Options.PlayerOptionsOverride.RepeatingTrack
+		p.state.player.Options.RepeatingContext = req.Command.Options.PlayerOptionsOverride.RepeatingContext
+	}
+	var skipTo skipToFunc
+	if len(req.Command.Options.SkipTo.TrackUri) > 0 || len(req.Command.Options.SkipTo.TrackUid) > 0 || req.Command.Options.SkipTo.TrackIndex > 0 {
+		skipToOpts := req.Command.Options.SkipTo
+		index := -1
+		skipTo = func(track *connectpb.ContextTrack) bool {
+			if len(skipToOpts.TrackUid) > 0 && skipToOpts.TrackUid == track.Uid {
+				return true
+			}
+			if len(skipToOpts.TrackUri) > 0 && skipToOpts.TrackUri == track.Uri {
+				return true
+			}
+			if skipToOpts.TrackIndex != 0 && len(skipToOpts.TrackUri) == 0 && len(skipToOpts.TrackUid) == 0 {
+				index += 1
+				return index == skipToOpts.TrackIndex
+			}
+			return false
+		}
+	}
+	if p.asyncEnabled() {
+		p.loadContextAsync(req.Command.Context, skipTo, req.Command.Options.InitiallyPaused, true, false, "", p.nextOpGen(), 0, dealerReq)
 		return nil
 	}
+	err := p.loadContext(ctx, req.Command.Context, skipTo, req.Command.Options.InitiallyPaused, true)
+	replyDealer(dealerReq, err == nil)
+	return err
+}
+
+func (p *AppPlayer) handleTransferCommand(ctx context.Context, req dealer.RequestPayload, dealerReq *dealer.Request) error {
+	alwaysPlay := req.Command.Options.RestoreTrack == "always_play_something" || req.Command.Options.AlwaysPlaySomething
+	if len(req.Command.Data) == 0 {
+		if alwaysPlay {
+			p.state.setActive(true)
+			p.abandonTransfer()
+		}
+		replyDealer(dealerReq, true)
+		return nil
+	}
+	var transferState connectpb.TransferState
+	if err := proto.Unmarshal(req.Command.Data, &transferState); err != nil {
+		replyDealer(dealerReq, false)
+		return fmt.Errorf("failed unmarshalling TransferState: %w", err)
+	}
+	if transferState.Options == nil {
+		transferState.Options = &connectpb.ContextPlayerOptions{}
+	}
+	if transferState.CurrentSession == nil || transferState.CurrentSession.Context == nil {
+		if transferState.Playback != nil {
+			if single := singleTrackContextFromContextTrack(transferState.Playback.CurrentTrack); single != nil {
+				if transferState.CurrentSession == nil {
+					transferState.CurrentSession = &connectpb.Session{}
+				}
+				transferState.CurrentSession.Context = single
+			}
+		}
+	}
+	if transferState.CurrentSession == nil || transferState.CurrentSession.Context == nil {
+		if alwaysPlay {
+			p.state.setActive(true)
+			p.abandonTransfer()
+			replyDealer(dealerReq, true)
+			return nil
+		}
+		replyDealer(dealerReq, false)
+		return fmt.Errorf("transfer state without current session context")
+	}
+	if transferState.Playback == nil {
+		replyDealer(dealerReq, false)
+		return fmt.Errorf("transfer state without playback")
+	}
+
+	p.state.lastTransferTimestamp = transferState.Playback.Timestamp
+	pause := transferState.Playback.IsPaused && req.Command.Options.RestorePaused != "resume"
+	continuation := p.transferContinues(req, &transferState)
+
+	if p.asyncEnabled() {
+		p.startTransferAsync(&transferState, req.SentByDeviceId, pause, continuation, p.nextOpGen(), dealerReq)
+		return nil
+	}
+	err := p.executeTransferSync(ctx, &transferState, req.SentByDeviceId, pause, continuation)
+	replyDealer(dealerReq, err == nil)
+	return err
+}
+
+func (p *AppPlayer) applyTransferSession(transferState *connectpb.TransferState, sentBy string, resolvedMeta map[string]string) {
+	if sessId := transferState.CurrentSession.OriginalSessionId; sessId != nil {
+		p.state.player.SessionId = *sessId
+	} else {
+		sessionId := make([]byte, 16)
+		if _, err := rand.Read(sessionId); err != nil {
+			p.runtime.Log.WithError(err).Warn("failed generating session ID")
+		}
+		p.state.player.SessionId = base64.StdEncoding.EncodeToString(sessionId)
+	}
+	p.state.player.Options = transferState.Options
+	p.state.player.PlayOrigin = transferState.CurrentSession.PlayOrigin
+	if p.state.player.PlayOrigin == nil {
+		p.state.player.PlayOrigin = &connectpb.PlayOrigin{}
+	}
+	p.state.player.PlayOrigin.DeviceIdentifier = sentBy
+	spotCtx := transferState.CurrentSession.Context
+	p.state.player.ContextUri = spotCtx.Uri
+	p.state.player.ContextUrl = spotCtx.Url
+	p.state.player.ContextRestrictions = spotCtx.Restrictions
+	p.state.player.Suppressions = transferState.CurrentSession.Suppressions
+	p.state.player.ContextMetadata = map[string]string{}
+	maps.Copy(p.state.player.ContextMetadata, spotCtx.Metadata)
+	maps.Copy(p.state.player.ContextMetadata, resolvedMeta)
+}
+
+func (p *AppPlayer) transferContinues(req dealer.RequestPayload, transferState *connectpb.TransferState) bool {
+	retain := strings.TrimSpace(req.Command.Options.RetainSession)
+	if retain == "" || retain == "false" || !p.state.active || p.primaryStream == nil {
+		return false
+	}
+	current := transferState.Playback.CurrentTrack
+	spotId, ok := contextTrackSpotifyID(current)
+	if !ok || !p.primaryStream.Is(spotId) {
+		return false
+	}
+	if uid, playing := current.GetUid(), p.state.player.Track.GetUid(); uid != "" && playing != "" && uid != playing {
+		return false
+	}
+	return true
+}
+
+func contextTrackSpotifyID(track *connectpb.ContextTrack) (golibrespot.SpotifyId, bool) {
+	if track == nil {
+		return golibrespot.SpotifyId{}, false
+	}
+	if len(track.Uri) > 0 {
+		id, err := golibrespot.SpotifyIdFromUri(track.Uri)
+		if err == nil && id != nil {
+			return *id, true
+		}
+	}
+	if len(track.Gid) > 0 {
+		return golibrespot.SpotifyIdFromGid(golibrespot.SpotifyIdTypeTrack, track.Gid), true
+	}
+	return golibrespot.SpotifyId{}, false
+}
+
+func singleTrackContextFromContextTrack(track *connectpb.ContextTrack) *connectpb.Context {
+	id, ok := contextTrackSpotifyID(track)
+	if !ok {
+		return nil
+	}
+	cloned := proto.Clone(track).(*connectpb.ContextTrack)
+	if cloned.Uri == "" {
+		cloned.Uri = id.Uri()
+	}
+	return &connectpb.Context{
+		Uri: id.Uri(),
+		Pages: []*connectpb.ContextPage{{
+			Tracks: []*connectpb.ContextTrack{cloned},
+		}},
+	}
+}
+
+func playingQueuedTrack(queue *connectpb.Queue, current *connectpb.ContextTrack) bool {
+	if !queue.GetIsPlayingQueue() || len(queue.GetTracks()) == 0 || current == nil {
+		return false
+	}
+	head := queue.GetTracks()[0]
+	if head.GetUid() != "" && current.GetUid() != "" {
+		return head.GetUid() == current.GetUid()
+	}
+	return tracks.ContextTrackComparator(golibrespot.SpotifyIdTypeTrack, current)(head)
+}
+
+func highestQueueID(queue *connectpb.Queue) uint64 {
+	var maxID uint64
+	if queue == nil {
+		return 0
+	}
+	for _, track := range queue.Tracks {
+		if track.Uid == "" || track.Uid[0] != 'q' {
+			continue
+		}
+		n, err := strconv.ParseUint(track.Uid[1:], 10, 64)
+		if err != nil {
+			continue
+		}
+		maxID = max(maxID, n)
+	}
+	return maxID
+}
+
+type preparedTransfer struct {
+	ctxTracks       *tracks.List
+	resolvedCtx     *connectpb.Context
+	refusedFallback bool
+}
+
+func (p *AppPlayer) prepareTransferTrackList(ctx context.Context, transferState *connectpb.TransferState) (preparedTransfer, error) {
+	spotCtx := transferState.CurrentSession.Context
+	current := transferState.Playback.CurrentTrack
+	queue := transferState.Queue
+	shuffle := transferState.Options.GetShufflingContext()
+
+	ctxTracks, err := p.newTrackList(ctx, spotCtx)
+	var refusedFallback bool
+	resolvedCtx := spotCtx
+	if err != nil {
+		var resolveErr *spclient.ContextResolveError
+		if errors.As(err, &resolveErr) && resolveErr.IsAccessDenied() {
+			fallbackCtx := singleTrackContextFromContextTrack(current)
+			if fallbackCtx == nil {
+				return preparedTransfer{}, fmt.Errorf("failed creating track list: %w", err)
+			}
+			fallbackList, fbErr := tracks.NewTrackListFromContext(ctx, p.runtime.Log, nil, fallbackCtx, 0)
+			if fbErr != nil {
+				return preparedTransfer{}, fmt.Errorf("failed creating fallback track list: %w", fbErr)
+			}
+			ctxTracks = fallbackList
+			resolvedCtx = fallbackCtx
+			refusedFallback = true
+		} else {
+			return preparedTransfer{}, fmt.Errorf("failed creating track list: %w", err)
+		}
+	}
+
+	contextSpotType := golibrespot.InferSpotifyIdTypeFromContextUri(resolvedCtx.Uri)
+	if uid := transferState.CurrentSession.GetCurrentUid(); !refusedFallback && uid != "" && playingQueuedTrack(queue, current) &&
+		ctxTracks.Seek(ctx, tracks.ContextTrackComparator(contextSpotType, &connectpb.ContextTrack{Uid: uid})) == nil &&
+		ctxTracks.GoPrev() {
+		p.runtime.Log.Debugf("transfer plays a queued track, context resumes at %s", uid)
+	} else if current != nil && (len(current.Uri) > 0 || len(current.Gid) > 0) {
+		currentTrack := golibrespot.ContextTrackToProvidedTrack(contextSpotType, current)
+		if err := ctxTracks.TrySeek(ctx, tracks.ProvidedTrackComparator(contextSpotType, currentTrack)); err != nil {
+			return preparedTransfer{}, fmt.Errorf("failed seeking to track: %w", err)
+		}
+	} else {
+		if !ctxTracks.GoStart(ctx) {
+			return preparedTransfer{}, fmt.Errorf("transferred context %s has no tracks", resolvedCtx.Uri)
+		}
+	}
+
+	if !refusedFallback {
+		if err := ctxTracks.ToggleShuffle(ctx, shuffle); err != nil {
+			return preparedTransfer{}, fmt.Errorf("failed shuffling context: %w", err)
+		}
+	}
+
+	if queue != nil {
+		for _, track := range queue.Tracks {
+			ctxTracks.AddToQueue(track)
+		}
+		ctxTracks.SetPlayingQueue(queue.IsPlayingQueue)
+	}
+	return preparedTransfer{
+		ctxTracks:       ctxTracks,
+		resolvedCtx:     resolvedCtx,
+		refusedFallback: refusedFallback,
+	}, nil
+}
+
+func (p *AppPlayer) executeTransferSync(ctx context.Context, transferState *connectpb.TransferState, sentBy string, pause, continuation bool) error {
+	keptStream := p.primaryStream
+	prep, err := p.prepareTransferTrackList(ctx, transferState)
+	if err != nil {
+		return err
+	}
+	return p.commitTransferOnOwner(ctx, transferState, prep, sentBy, pause, continuation, keptStream, p.opGen, nil)
+}
+
+func (p *AppPlayer) startTransferAsync(transferState *connectpb.TransferState, sentBy string, pause, continuation bool, opGen uint64, dealerReq *dealer.Request) {
+	tsCopy := proto.Clone(transferState).(*connectpb.TransferState)
+	keptStream := p.primaryStream
+
+	if !continuation {
+		p.state.setActive(true)
+		p.applyTransferSession(tsCopy, sentBy, nil)
+		p.state.player.IsPlaying = true
+		p.state.player.IsBuffering = true
+		p.state.player.Timestamp = tsCopy.Playback.Timestamp
+		p.state.player.PositionAsOfTimestamp = int64(tsCopy.Playback.PositionAsOfTimestamp)
+		golibrespot.SetPaused(p.state.player, pause)
+		p.state.player.Track = nil
+		if current := tsCopy.Playback.CurrentTrack; current != nil && (len(current.Uri) > 0 || len(current.Gid) > 0) {
+			contextSpotType := golibrespot.InferSpotifyIdTypeFromContextUri(p.state.player.ContextUri)
+			p.state.player.Track = golibrespot.ContextTrackToProvidedTrack(contextSpotType, current)
+		}
+		p.state.player.PrevTracks = nil
+		p.state.player.NextTracks = nil
+		p.state.player.Index = nil
+		p.enqueueConnectStateImmediate(connectpb.PutStateReason_PLAYER_STATE_CHANGED)
+		p.emitPlaybackStateLight()
+	}
+
+	gen, opCtx, opCancel := p.beginLoad(dealerReq)
+	p.submitLoadJob(loadJob{
+		gen:       gen,
+		ctx:       opCtx,
+		cancel:    opCancel,
+		dealerReq: dealerReq,
+		run: func(jobCtx context.Context) loadOpResult {
+			resolveCtx, cancel := context.WithTimeout(jobCtx, contextResolveTimeout)
+			defer cancel()
+			prep, err := p.prepareTransferTrackList(resolveCtx, tsCopy)
+			if err != nil {
+				return loadOpResult{
+					err: err,
+					apply: func(ap *AppPlayer) {
+						ap.runtime.Log.WithError(err).Warn("transfer context resolution failed; abandoning transfer")
+						ap.abandonTransfer()
+						replyDealer(dealerReq, false)
+					},
+				}
+			}
+			return loadOpResult{
+				apply: func(ap *AppPlayer) {
+					if commitErr := ap.commitTransferOnOwner(ap.ownerContext(), tsCopy, prep, sentBy, pause, continuation, keptStream, opGen, dealerReq); commitErr != nil {
+						ap.runtime.Log.WithError(commitErr).Warn("failed committing transferred playback")
+						ap.abandonTransfer()
+						replyDealer(dealerReq, false)
+					}
+				},
+			}
+		},
+	})
+}
+
+func (p *AppPlayer) commitTransferOnOwner(
+	ctx context.Context,
+	transferState *connectpb.TransferState,
+	prep preparedTransfer,
+	sentBy string,
+	pause, continuation bool,
+	keptStream *player.Stream,
+	opGen uint64,
+	dealerReq *dealer.Request,
+) error {
+	keep := continuation && p.primaryStream != nil && p.primaryStream == keptStream
+	if prep.refusedFallback {
+		transferState.CurrentSession.Context = prep.resolvedCtx
+		if transferState.Options != nil {
+			transferState.Options.ShufflingContext = false
+		}
+	}
+	p.state.setActive(true)
+	p.applyTransferSession(transferState, sentBy, prep.ctxTracks.Metadata())
+	if !keep {
+		p.state.player.IsPlaying = false
+		p.state.player.IsBuffering = false
+		p.state.player.Timestamp = transferState.Playback.Timestamp
+		p.state.player.PositionAsOfTimestamp = int64(transferState.Playback.PositionAsOfTimestamp)
+		golibrespot.SetPaused(p.state.player, pause)
+	}
+	p.state.queueID = highestQueueID(transferState.Queue)
+	p.installTrackList(prep.ctxTracks)
+	p.syncPlayerTrackState(prep.ctxTracks, nil)
+	p.resetQueueMetaForContext()
+	p.resetPlaybackCaches(true)
+	p.scheduleQueueTopUp()
+
+	if keep {
+		p.continueTransferredPlayback(ctx, transferState.Playback, pause)
+		replyDealer(dealerReq, true)
+		return nil
+	}
+	if p.asyncEnabled() {
+		p.startTrackLoadAsync(pause, true, false, "transfer", opGen, 0, dealerReq, nil)
+		return nil
+	}
+	if err := p.loadCurrentTrack(ctx, pause, true); err != nil {
+		return fmt.Errorf("failed loading current track (transfer): %w", err)
+	}
+	return nil
+}
+
+func (p *AppPlayer) continueTransferredPlayback(ctx context.Context, playback *connectpb.Playback, paused bool) {
+	want := int64(playback.GetPositionAsOfTimestamp())
+	if !playback.GetIsPaused() {
+		if elapsed := time.Now().UnixMilli() - playback.GetTimestamp(); elapsed > 0 && elapsed < int64(10*time.Minute/time.Millisecond) {
+			want += elapsed
+		}
+	}
+	delta := want - p.currentPositionMs()
+	if delta < 0 {
+		delta = -delta
+	}
+	if delta > transferSeekTolerance.Milliseconds() {
+		if err := p.seek(ctx, want); err != nil {
+			p.runtime.Log.WithError(err).Warn("failed seeking to transferred position")
+		}
+	}
+	p.state.player.IsPlaying = true
+	p.state.player.IsBuffering = false
+	var err error
+	switch {
+	case paused && !p.state.player.IsPaused:
+		err = p.pause(ctx)
+	case !paused && p.state.player.IsPaused:
+		err = p.play(ctx)
+	default:
+		golibrespot.SetPaused(p.state.player, paused)
+		p.updateState()
+		p.schedulePrefetchNext()
+		p.emitPlaybackState()
+	}
+	if err != nil {
+		p.runtime.Log.WithError(err).Warn("failed applying transferred pause state")
+	}
+}
+
+// abandonTransfer rolls back a claimed transfer that could not be loaded while
+// leaving the device active and idle so the caller can start another item.
+func (p *AppPlayer) abandonTransfer() {
+	if p.primaryStream != nil || p.installedStream != nil {
+		p.resetPlaybackCaches(true)
+		if p.player != nil {
+			p.player.Stop()
+		}
+		if p.installedStream != nil && p.installedStream != p.primaryStream {
+			closeStreamAsync(p.installedStream)
+		}
+		closeStreamAsync(p.primaryStream)
+		p.primaryStream = nil
+		p.installedStream = nil
+	}
+	p.installTrackList(nil)
+	p.state.queueID = 0
+	p.state.player.ContextUri = ""
+	p.state.player.ContextUrl = ""
+	p.state.player.ContextMetadata = nil
+	p.state.player.ContextRestrictions = nil
+	p.state.player.Track = nil
+	p.state.player.PrevTracks = nil
+	p.state.player.NextTracks = nil
+	p.state.player.Index = nil
+	p.setPlayerTransportState(false, false, false)
+	p.setPlayerPositionAtNow(0)
+	p.enqueueConnectStateImmediate(connectpb.PutStateReason_PLAYER_STATE_CHANGED)
+	p.emitPlaybackState()
+}
+
+func (p *AppPlayer) dispatchDealerRequest(ctx context.Context, req dealer.Request) bool {
+	if !req.Claim() {
+		if p.runtime != nil && p.runtime.Log != nil {
+			p.runtime.Log.WithField("endpoint", req.Payload.Command.Endpoint).Debug("discarding expired or already-claimed dealer request")
+		}
+		return false
+	}
+	switch req.MessageIdent {
+	case "hm://connect-state/v1/player/command":
+		reqCopy := req
+		if err := p.handlePlayerCommandWithReply(ctx, req.Payload, &reqCopy); err != nil {
+			p.runtime.Log.WithError(err).Warn("failed handling dealer request")
+			reqCopy.Reply(false)
+		}
+	default:
+		p.runtime.Log.Warnf("unknown dealer request: %s", req.MessageIdent)
+		req.Reply(true)
+	}
+	return true
 }
 
 func (p *AppPlayer) handleTUICommand(ctx context.Context, cmd TUICommand) error {
@@ -537,9 +1073,23 @@ func (p *AppPlayer) emitConnectionLost(reason string) {
 	if p.connectionLostEmitted.Swap(true) {
 		return
 	}
-	p.terminalErrActive = true
+	msg := "connection lost: " + reason
+	p.setTerminalError(p.opGen, 0, msg)
 	p.runtime.Log.Errorf("connection lost: %s", reason)
-	p.runtime.EmitPlaybackState(&PlaybackStateUpdate{Error: "connection lost: " + reason})
+	errUpdate := p.buildPlaybackStateUpdate(false)
+	if errUpdate == nil {
+		errUpdate = &PlaybackStateUpdate{}
+	}
+	errUpdate.Error = msg
+	errUpdate.TerminalError = true
+	p.emitAuthoritativeUpdate(errUpdate)
+}
+
+func (p *AppPlayer) handlePermanentSessionLoss(reason string) {
+	p.emitConnectionLost(reason)
+	p.cancelActiveLoad()
+	p.cancelActivePageFetch()
+	p.cancelOwner()
 }
 
 // Suppress reconcile while an unrecovered terminal error stands.
@@ -547,17 +1097,42 @@ func (p *AppPlayer) shouldReconcilePush() bool {
 	return p.state != nil && p.state.player != nil && p.state.player.ContextUri != "" && !p.terminalErrActive
 }
 
-// One full snapshot per drop episode, on the guard tick.
+// Re-emit dropped snapshots and any retained terminal error until delivered.
 func (p *AppPlayer) maybeEmitAfterDrop() {
 	if p == nil || p.runtime == nil {
 		return
 	}
 	dropped := p.runtime.DroppedPlaybackStateUpdates()
-	if dropped == p.lastDroppedPlayback {
+	if dropped == p.lastDroppedPlayback && !p.pendingResultRetry {
 		return
 	}
-	p.lastDroppedPlayback = dropped
-	p.emitPlaybackState()
+	u := p.buildPlaybackStateUpdate(true)
+	if u != nil {
+		if !p.emitAuthoritativeUpdate(u) {
+			return
+		}
+	}
+	if p.pendingRetryErr != nil {
+		retryErr := *p.pendingRetryErr
+		if !p.emitAuthoritativeUpdate(&retryErr) {
+			return
+		}
+		p.pendingRetryErr = nil
+	} else if p.terminalErrActive && p.terminalErr != "" {
+		errUpdate := p.buildPlaybackStateUpdate(false)
+		if errUpdate == nil {
+			errUpdate = &PlaybackStateUpdate{}
+		}
+		errUpdate.Error = p.terminalErr
+		errUpdate.OpGen = p.terminalErrOpGen
+		errUpdate.ReqToken = p.terminalErrReqToken
+		errUpdate.TerminalError = true
+		if !p.emitAuthoritativeUpdate(errUpdate) {
+			return
+		}
+	}
+	p.lastDroppedPlayback = p.runtime.DroppedPlaybackStateUpdates()
+	p.pendingResultRetry = false
 }
 
 func (p *AppPlayer) emitPlaybackStateWithQueue(includeQueue bool) {
@@ -566,12 +1141,13 @@ func (p *AppPlayer) emitPlaybackStateWithQueue(includeQueue bool) {
 	}
 	u := p.buildPlaybackStateUpdate(includeQueue)
 	if u != nil {
-		p.runtime.EmitPlaybackState(u)
+		p.emitAuthoritativeUpdate(u)
 	}
 }
 
 func (p *AppPlayer) Close() {
 	p.closeOnce.Do(func() {
+		p.cancelOwner()
 		select {
 		case p.stop <- struct{}{}:
 		default:
@@ -583,23 +1159,50 @@ func (p *AppPlayer) Close() {
 
 		// Stop the player (output goroutine) before freeing cgo decoders; reversed,
 		// the output goroutine reads a closed stream.
-		p.player.Close()
+		if p.player != nil {
+			p.player.Close()
+		}
 		closeStream(p.primaryStream)
+		if p.installedStream != nil && p.installedStream != p.primaryStream {
+			closeStream(p.installedStream)
+		}
 		closeStream(p.secondaryStream)
 		p.clearTransitionStreamCache()
-		p.prefetchTimer.Stop()
-		p.shuffleRefreshTimer.Stop()
-		p.connectStateTimer.Stop()
-		p.queueTopUpTimer.Stop()
+		stopTimer(p.prefetchTimer)
+		stopTimer(p.shuffleRefreshTimer)
+		stopTimer(p.connectStateTimer)
+		stopTimer(p.queueTopUpTimer)
+		stopTimer(p.pendingResultRetryTimer)
 	})
 }
 
 func (p *AppPlayer) Run(ctx context.Context, tuiCmdCh <-chan TUICommand) {
-	p.setRunContext(ctx)
-	p.runStarted.Store(true)
-	// The worker's own context decouples its exit from the caller's; LIFO defers
-	// unblock Close() on every Run exit path.
 	runCtx, runCancel := context.WithCancel(ctx)
+	p.setRunContext(runCtx, runCancel)
+	p.runStarted.Store(true)
+	if p.loadJobs == nil {
+		p.loadJobs = make(chan loadJob, 16)
+	}
+	if p.loadDone == nil {
+		p.loadDone = make(chan loadOpResult, 16)
+	}
+	if p.pageJobs == nil {
+		p.pageJobs = make(chan pageFetchJob, 2)
+	}
+	if p.pageDone == nil {
+		p.pageDone = make(chan pageFetchResult, 2)
+	}
+	if p.volumePersistJobs == nil {
+		p.volumePersistJobs = make(chan uint32, 1)
+	}
+	if p.connectPutLane == nil {
+		p.connectPutLane = newConnectPutLane()
+	}
+	if p.pendingResultRetryTimer == nil {
+		p.pendingResultRetryTimer = time.NewTimer(math.MaxInt64)
+		p.pendingResultRetryTimer.Stop()
+	}
+
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		p.runPrefetchWorker(runCtx)
@@ -607,28 +1210,61 @@ func (p *AppPlayer) Run(ctx context.Context, tuiCmdCh <-chan TUICommand) {
 	wg.Go(func() {
 		p.runConnectPutWorker(runCtx)
 	})
+	for range loadWorkerCount {
+		wg.Go(func() {
+			p.runLoadWorker(runCtx)
+		})
+	}
+	wg.Go(func() {
+		p.runPageWorker(runCtx)
+	})
+	wg.Go(func() {
+		p.runVolumePersistWorker(runCtx)
+	})
+	// LIFO defers: cancel active ops and runCtx -> join workers -> close runDone.
 	defer close(p.runDone)
 	defer wg.Wait()
-	defer runCancel()
+	defer func() {
+		p.cancelActiveLoad()
+		p.cancelActivePageFetch()
+		if p.activeLoadDealerReq != nil {
+			p.activeLoadDealerReq.Reply(false)
+			p.activeLoadDealerReq = nil
+		}
+		runCancel()
+	}()
 
-	err := p.sess.Dealer().Connect(ctx)
-	if err != nil {
-		p.runtime.Log.WithError(err).Error("failed connecting to dealer")
-		return
+	var apRecv <-chan ap.Packet
+	var msgRecv <-chan dealer.Message
+	var reqRecv <-chan dealer.Request
+	if p.testSkipDealerConnect {
+		apRecv = p.testApRecv
+		msgRecv = p.testMsgRecv
+		reqRecv = p.testReqRecv
+	} else {
+		if err := p.sess.Dealer().Connect(runCtx); err != nil {
+			p.runtime.Log.WithError(err).Error("failed connecting to dealer")
+			return
+		}
+		apRecv = p.sess.Accesspoint().Receive(ap.PacketTypeProductInfo, ap.PacketTypeCountryCode)
+		msgRecv = p.sess.Dealer().ReceiveMessage("hm://pusher/v1/connections/", "hm://connect-state/v1/")
+		reqRecv = p.sess.Dealer().ReceiveRequest("hm://connect-state/v1/player/command")
 	}
-	apRecv := p.sess.Accesspoint().Receive(ap.PacketTypeProductInfo, ap.PacketTypeCountryCode)
-	msgRecv := p.sess.Dealer().ReceiveMessage("hm://pusher/v1/connections/", "hm://connect-state/v1/")
-	reqRecv := p.sess.Dealer().ReceiveRequest("hm://connect-state/v1/player/command")
-	playerRecv := p.player.Receive()
+
+	var playerRecv <-chan player.Event
+	if p.player != nil {
+		playerRecv = p.player.Receive()
+	}
 	volumeTimer := time.NewTimer(time.Minute)
 	volumeTimer.Stop()
+	defer volumeTimer.Stop()
 	endTransitionGuardTicker := time.NewTicker(endTransitionGuardInterval)
 	defer endTransitionGuardTicker.Stop()
 	reconcileTicker := time.NewTicker(stateReconcileInterval)
 	defer reconcileTicker.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			return
 		case <-p.stop:
 			return
@@ -642,31 +1278,24 @@ func (p *AppPlayer) Run(ctx context.Context, tuiCmdCh <-chan TUICommand) {
 			}
 		case msg, ok := <-msgRecv:
 			if !ok {
-				msgRecv = nil
-				p.emitConnectionLost("dealer message channel closed")
-				continue
+				p.handlePermanentSessionLoss("dealer message channel closed")
+				return
 			}
-			if err := p.handleDealerMessage(ctx, msg); err != nil {
+			if err := p.handleDealerMessage(runCtx, msg); err != nil {
 				p.runtime.Log.WithError(err).Warn("failed handling dealer message")
 			}
 		case req, ok := <-reqRecv:
 			if !ok {
-				reqRecv = nil
-				p.emitConnectionLost("dealer request channel closed")
-				continue
+				p.handlePermanentSessionLoss("dealer request channel closed")
+				return
 			}
-			if err := p.handleDealerRequest(ctx, req); err != nil {
-				p.runtime.Log.WithError(err).Warn("failed handling dealer request")
-				req.Reply(false)
-			} else {
-				req.Reply(true)
-			}
+			p.dispatchDealerRequest(runCtx, req)
 		case cmd, ok := <-tuiCmdCh:
 			if !ok {
 				tuiCmdCh = nil
 				continue
 			}
-			if err := p.handleTUICommand(ctx, cmd); err != nil {
+			if err := p.handleTUICommand(runCtx, cmd); err != nil {
 				p.runtime.Log.WithError(err).Warn("failed handling TUI command")
 			}
 		case ev, ok := <-playerRecv:
@@ -675,10 +1304,14 @@ func (p *AppPlayer) Run(ctx context.Context, tuiCmdCh <-chan TUICommand) {
 				continue
 			}
 			p.handlePlayerEvent(&ev)
+		case res := <-p.loadDone:
+			p.handleLoadResult(res)
+		case res := <-p.pageDone:
+			p.handlePageFetchResult(res)
 		case <-p.prefetchTimer.C:
-			p.prefetchNext(ctx)
+			p.prefetchNext(runCtx)
 		case <-p.shuffleRefreshTimer.C:
-			p.handleShuffleCacheRefresh(ctx)
+			p.handleShuffleCacheRefresh(runCtx)
 		case res := <-p.prefetchDone:
 			p.handlePrefetchResult(res)
 		case volume := <-p.volumeUpdate:
@@ -694,13 +1327,15 @@ func (p *AppPlayer) Run(ctx context.Context, tuiCmdCh <-chan TUICommand) {
 			p.state.device.Volume = uint32(math.Round(float64(volume * player.MaxStateVolume)))
 			volumeTimer.Reset(volumeUpdateDebounce)
 		case <-volumeTimer.C:
-			p.volumeUpdated(ctx)
+			p.volumeUpdated(runCtx)
 		case <-p.connectStateTimer.C:
 			p.flushConnectState()
 		case <-p.queueTopUpTimer.C:
-			p.topUpQueue(ctx)
+			p.topUpQueue(runCtx)
 		case <-p.queueMetaUpdated:
 			p.handleQueueMetaUpdated()
+		case <-p.pendingResultRetryTimer.C:
+			p.maybeEmitAfterDrop()
 		case <-endTransitionGuardTicker.C:
 			p.maybeAdvanceOnTrackEndGuard()
 			p.maybeEmitAfterDrop()

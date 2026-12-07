@@ -71,6 +71,7 @@ func (p *AppPlayer) clearSecondaryStream() {
 		closeStreamAsync(p.secondaryStream)
 	}
 	p.secondaryStream = nil
+	p.secondaryStreamStagedAt = time.Time{}
 }
 
 func closeStream(s *player.Stream) {
@@ -243,13 +244,28 @@ func (p *AppPlayer) scheduleQueueTopUp() {
 	stopAndResetTimer(p.queueTopUpTimer, queueTopUpDelay)
 }
 
-// topUpQueue performs the deferred extending fetch on the Run goroutine: the
-// tracks list is single-goroutine, and the timer keeps it off the dealer path.
+// topUpQueue extends the loaded queue off-loop using detached paging when Run is
+// active so network page fetches never stall the owner loop.
 func (p *AppPlayer) topUpQueue(ctx context.Context) {
-	p.queueTopUpInFlight = false
 	if p.state == nil || p.state.tracks == nil || p.primaryStream == nil {
+		p.queueTopUpInFlight = false
 		return
 	}
+	if p.asyncEnabled() {
+		eof, err := p.requestDetachedPage(pendingPageAction{kind: pageActionTopUp}, queueTopUpTimeout)
+		if err != nil {
+			p.queueTopUpInFlight = false
+			if p.runtime != nil && p.runtime.Log != nil {
+				p.runtime.Log.WithError(err).Debug("queue top-up page fetch skipped")
+			}
+			return
+		}
+		if eof {
+			p.queueTopUpInFlight = false
+		}
+		return
+	}
+	p.queueTopUpInFlight = false
 	ctx, cancel := context.WithTimeout(ctx, queueTopUpTimeout)
 	defer cancel()
 	full := p.state.tracks.UpcomingTracks(ctx, queueOverrideMaxTracks)
@@ -355,6 +371,7 @@ func (p *AppPlayer) handlePrefetchResult(res prefetchResult) {
 	}
 	if res.nextURI == res.target.Uri() && p.secondaryStream == nil {
 		p.secondaryStream = res.stream
+		p.secondaryStreamStagedAt = time.Now()
 		p.player.SetSecondaryStream(res.stream.Source)
 	} else {
 		p.putTransitionCachedStream(res.target, res.stream)
@@ -414,8 +431,9 @@ func (p *AppPlayer) runAdvanceNextTransition(source string, forceNext, dropTrans
 			if p.endGuardFailures >= endGuardMaxFailures {
 				p.runtime.Log.WithError(err).WithField("source", source).
 					Errorf("giving up end-of-track advance after %d failures", p.endGuardFailures)
-				p.terminalErrActive = true
-				p.runtime.EmitPlaybackState(&PlaybackStateUpdate{Error: "playback stuck: failed to advance to the next track"})
+				msg := "playback stuck: failed to advance to the next track"
+				p.setTerminalError(p.opGen, 0, msg)
+				p.emitAuthoritativeUpdate(&PlaybackStateUpdate{Error: msg, OpGen: p.opGen, TerminalError: true})
 				return false, nil
 			}
 		}
@@ -448,12 +466,29 @@ func (p *AppPlayer) maybeAdvanceOnTrackEndGuard() {
 		return
 	}
 	dropTransition := p.state.player.Options != nil && p.state.player.Options.RepeatingTrack
+	if p.asyncEnabled() {
+		p.startAdvanceNextAsync("end_guard", false, dropTransition, p.nextOpGen(), 0, nil)
+		return
+	}
 	_, _ = p.runAdvanceNextTransition("end_guard", false, dropTransition)
 }
 
 func (p *AppPlayer) handlePlayerEvent(ev *player.Event) {
+	if p == nil || p.state == nil || p.state.player == nil || ev == nil {
+		return
+	}
 	if p.state.player.Options == nil {
 		p.state.player.Options = &connectpb.ContextPlayerOptions{}
+	}
+	// Drop delayed end/stop signals from a superseded primary stream while
+	// preserving events from the incoming stream (ev.StreamGen >= activeStreamGen).
+	if ev.StreamGen > 0 && p.activeStreamGen > 0 && ev.StreamGen < p.activeStreamGen {
+		if ev.Type == player.EventTypeNotPlaying || ev.Type == player.EventTypeStop {
+			if p.runtime != nil && p.runtime.Log != nil {
+				p.runtime.Log.WithField("ev_gen", ev.StreamGen).WithField("active_gen", p.activeStreamGen).Debug("ignoring stale player event")
+			}
+			return
+		}
 	}
 	switch ev.Type {
 	case player.EventTypePlay:
@@ -465,14 +500,18 @@ func (p *AppPlayer) handlePlayerEvent(ev *player.Event) {
 		if p.state.tracks != nil {
 			currentTrack = p.state.tracks.CurrentTrack()
 		}
-		p.sess.Events().OnPlayerPlay(p.primaryStream, p.state.player.ContextUri, p.state.player.Options.ShufflingContext, p.state.player.PlayOrigin, currentTrack, golibrespot.TrackPosition(p.state.player, 0))
+		if p.sess != nil && p.sess.Events() != nil {
+			p.sess.Events().OnPlayerPlay(p.primaryStream, p.state.player.ContextUri, p.state.player.Options.ShufflingContext, p.state.player.PlayOrigin, currentTrack, golibrespot.TrackPosition(p.state.player, 0))
+		}
 		p.emitPlaybackStateLight()
 	case player.EventTypeResume:
 		p.state.player.IsPlaying = true
 		golibrespot.SetPaused(p.state.player, false)
 		p.state.player.IsBuffering = false
 		p.updateState()
-		p.sess.Events().OnPlayerResume(p.primaryStream, golibrespot.TrackPosition(p.state.player, 0))
+		if p.sess != nil && p.sess.Events() != nil {
+			p.sess.Events().OnPlayerResume(p.primaryStream, golibrespot.TrackPosition(p.state.player, 0))
+		}
 		p.emitPlaybackStateLight()
 	case player.EventTypePause:
 		p.state.player.IsPlaying = true
@@ -483,7 +522,9 @@ func (p *AppPlayer) handlePlayerEvent(ev *player.Event) {
 		if p.state.tracks != nil {
 			currentTrack = p.state.tracks.CurrentTrack()
 		}
-		p.sess.Events().OnPlayerPause(p.primaryStream, p.state.player.ContextUri, p.state.player.Options.ShufflingContext, p.state.player.PlayOrigin, currentTrack, golibrespot.TrackPosition(p.state.player, 0))
+		if p.sess != nil && p.sess.Events() != nil {
+			p.sess.Events().OnPlayerPause(p.primaryStream, p.state.player.ContextUri, p.state.player.Options.ShufflingContext, p.state.player.PlayOrigin, currentTrack, golibrespot.TrackPosition(p.state.player, 0))
+		}
 		p.emitPlaybackStateLight()
 	case player.EventTypeNotPlaying:
 		if p.primaryStream != nil {
@@ -492,12 +533,18 @@ func (p *AppPlayer) handlePlayerEvent(ev *player.Event) {
 				break
 			}
 		}
-		p.sess.Events().OnPlayerEnd(p.primaryStream, golibrespot.TrackPosition(p.state.player, 0))
+		if p.sess != nil && p.sess.Events() != nil {
+			p.sess.Events().OnPlayerEnd(p.primaryStream, golibrespot.TrackPosition(p.state.player, 0))
+		}
 		p.logEndOfTrackInvariant()
 		dropTransition := p.state != nil &&
 			p.state.player != nil &&
 			p.state.player.Options != nil &&
 			p.state.player.Options.RepeatingTrack
+		if p.asyncEnabled() {
+			p.startAdvanceNextAsync("player_not_playing", false, dropTransition, p.nextOpGen(), 0, nil)
+			return
+		}
 		_, _ = p.runAdvanceNextTransition("player_not_playing", false, dropTransition)
 	case player.EventTypeStop:
 		p.handleUnexpectedStop(ev.Source)
@@ -630,24 +677,28 @@ func (p *AppPlayer) handleUnexpectedStop(failedSource golibrespot.AudioSource) {
 		// Stay paused but mark the transport dead: only a not-playing state routes
 		// the next press to Resume, and that play recreates the gone output.
 		p.outputRecreateOnPlay = true
-		p.terminalErrActive = true
 		p.setPlayerTransportState(false, false, true)
-		p.emitPlaybackStateLight()
-		p.runtime.EmitPlaybackState(&PlaybackStateUpdate{Error: "playback stopped — press play to retry"})
+		p.emitCommandFailure(p.opGen, 0, "playback stopped — press play to retry", true)
 	case stopActionReload:
 		p.emitTransportStoppedSnapshot()
+		if p.asyncEnabled() {
+			p.reloadAfterOutputFailureAsync(uri)
+			return
+		}
 		p.reloadAfterOutputFailure(uri)
 	case stopActionAdvance:
 		p.emitTransportStoppedSnapshot()
+		if p.asyncEnabled() {
+			p.advanceAfterOutputFailureAsync()
+			return
+		}
 		p.advanceAfterOutputFailure()
 	case stopActionGiveUp:
 		p.runtime.Log.WithField("uri", uri).Error("giving up output-error recovery after repeated failures")
 		// Same transport-dead reasoning: report stopped so the toggle reaches Resume.
 		p.outputRecreateOnPlay = true
-		p.terminalErrActive = true
 		p.setPlayerTransportState(false, false, false)
-		p.emitPlaybackStateLight()
-		p.runtime.EmitPlaybackState(&PlaybackStateUpdate{Error: "playback stopped after repeated output errors — press play to retry"})
+		p.emitCommandFailure(p.opGen, 0, "playback stopped after repeated output errors — press play to retry", true)
 	default:
 		p.emitPlaybackStateLight()
 	}
@@ -682,14 +733,13 @@ func (p *AppPlayer) advanceAfterOutputFailure() {
 	case err != nil:
 		p.runtime.Log.WithError(err).Error("output-error advance failed")
 		msg = "output error — could not advance, press next to continue"
-		p.terminalErrActive = true
+		p.setTerminalError(p.opGen, 0, msg)
 	case !advanced:
 		// Contention and an exhausted queue are indistinguishable; only a manual next helps.
 		msg = "output error — press next to continue"
-		p.terminalErrActive = true
+		p.setTerminalError(p.opGen, 0, msg)
 	}
-	p.emitPlaybackStateLight()
-	p.runtime.EmitPlaybackState(&PlaybackStateUpdate{Error: msg})
+	p.emitCommandFailure(p.opGen, 0, msg, p.terminalErrActive)
 }
 
 // dropSuspectCachedStream discards the pre-failure cached copy so recovery builds
@@ -710,12 +760,21 @@ func (p *AppPlayer) dropSuspectCachedStream(uri string) {
 
 type skipToFunc func(*connectpb.ContextTrack) bool
 
+func carryManualQueue(prev, next *tracks.List) {
+	if prev == nil || next == nil {
+		return
+	}
+	for _, track := range prev.UpcomingQueue() {
+		next.AddToQueue(track)
+	}
+}
+
 func (p *AppPlayer) loadContext(ctx context.Context, spotCtx *connectpb.Context, skipTo skipToFunc, paused, drop bool) error {
 	// A user-driven context load abandons the old stop-recovery episode and dead-track
 	// memory: both track one context's failures, and a new track set re-proves both.
 	p.resetStopRecoveryGuard()
 	p.clearDeadTracks()
-	ctxTracks, err := tracks.NewTrackListFromContext(ctx, p.runtime.Log, p.sess.Spclient(), spotCtx, 0)
+	ctxTracks, err := p.newTrackList(ctx, spotCtx)
 	if err != nil {
 		return fmt.Errorf("failed creating track list: %w", err)
 	}
@@ -728,7 +787,7 @@ func (p *AppPlayer) loadContext(ctx context.Context, spotCtx *connectpb.Context,
 func (p *AppPlayer) loadAutoplayContext(ctx context.Context, spotCtx *connectpb.Context, drop bool) error {
 	p.resetStopRecoveryGuard()
 	p.clearDeadTracks()
-	ctxTracks, err := tracks.NewTrackListFromContext(ctx, p.runtime.Log, p.sess.Spclient(), spotCtx, 0)
+	ctxTracks, err := p.newTrackList(ctx, spotCtx)
 	if err != nil {
 		return fmt.Errorf("failed creating autoplay track list: %w", err)
 	}
@@ -797,7 +856,8 @@ func (p *AppPlayer) commitLoadedContext(
 			return fmt.Errorf("failed shuffling context: %w", err)
 		}
 	}
-	p.state.tracks = ctxTracks
+	carryManualQueue(p.state.tracks, ctxTracks)
+	p.installTrackList(ctxTracks)
 	p.resetQueueMetaForContext()
 	p.resetPlaybackCaches(true)
 	p.syncPlayerTrackState(ctxTracks, nil)
@@ -881,16 +941,22 @@ func (p *AppPlayer) loadCurrentTrack(ctx context.Context, paused, drop bool) err
 	var prefetched bool
 	var promotedSecondary bool
 	if p.secondaryStream != nil && p.secondaryStream.Is(*spotId) {
-		// Promote without clearing the player's secondary slot: SetSecondaryStream(nil)
-		// closes the displaced source, which mid-track is this very stream.
-		// SetPrimaryStream drops the alias.
-		p.primaryStream = p.secondaryStream
-		p.secondaryStream = nil
-		promotedSecondary = true
-		prefetched = true
-	} else {
+		if stagedStreamMaxAge > 0 && !p.secondaryStreamStagedAt.IsZero() && time.Since(p.secondaryStreamStagedAt) > stagedStreamMaxAge {
+			p.clearSecondaryStream()
+		} else {
+			// Promote without clearing the player's secondary slot: SetSecondaryStream(nil)
+			// closes the displaced source, which mid-track is this very stream.
+			// SetPrimaryStream drops the alias.
+			p.primaryStream = p.secondaryStream
+			p.secondaryStream = nil
+			p.secondaryStreamStagedAt = time.Time{}
+			promotedSecondary = true
+			prefetched = true
+		}
+	}
+	if p.primaryStream == nil {
 		if trackPosition == 0 {
-			if cached := p.takeTransitionCachedStream(*spotId); cached != nil {
+			if cached := p.takeFreshTransitionCachedStream(*spotId); cached != nil {
 				p.primaryStream = cached
 				prefetched = true
 			}
@@ -920,10 +986,12 @@ func (p *AppPlayer) loadCurrentTrack(ctx context.Context, paused, drop bool) err
 		return fmt.Errorf("failed setting stream for %s: %w", spotId, err)
 	}
 	setPrimaryDone = true
+	p.installedStream = p.primaryStream
+	p.activeStreamGen = p.player.StreamGen()
 	// Any committed load revives the output; a same-track commit keeps the
 	// stop-recovery guard.
 	p.outputRecreateOnPlay = false
-	p.terminalErrActive = false
+	p.clearTerminalError()
 	p.maybeResetStopRecoveryGuard(spotId.Uri())
 	// A promoted secondary is already playing (the fork crossfaded into it ahead of
 	// this advance): seeking to 0 would rewind the fade-consumed decoder and restart
@@ -1220,7 +1288,12 @@ func (p *AppPlayer) skipPrev(ctx context.Context, allowSeeking bool) error {
 }
 
 func (p *AppPlayer) skipNext(ctx context.Context, track *connectpb.ContextTrack) error {
-	p.sess.Events().OnPlayerSkipForward(p.primaryStream, p.currentPositionMs(), track != nil)
+	if p == nil || p.state == nil || p.state.tracks == nil {
+		return nil
+	}
+	if p.sess != nil && p.sess.Events() != nil {
+		p.sess.Events().OnPlayerSkipForward(p.primaryStream, p.currentPositionMs(), track != nil)
+	}
 	if track != nil {
 		contextSpotType := golibrespot.InferSpotifyIdTypeFromContextUri(p.state.player.ContextUri)
 		if err := p.state.tracks.TrySeek(ctx, tracks.ContextTrackComparator(contextSpotType, track)); err != nil {
@@ -1362,15 +1435,26 @@ func (p *AppPlayer) currentContextOccurrence() (trackOccurrence, bool) {
 
 func (p *AppPlayer) stopOnUnplayableExhaustion(reason string) {
 	p.runtime.Log.Warn(reason)
-	if p.player != nil && p.primaryStream != nil {
+	if p.player != nil && (p.primaryStream != nil || p.installedStream != nil) {
 		p.player.Stop()
+		if p.installedStream != nil && p.installedStream != p.primaryStream {
+			closeStreamAsync(p.installedStream)
+		}
 		closeStreamAsync(p.primaryStream)
 		p.primaryStream = nil
+		p.installedStream = nil
 	}
 	p.setPlayerTransportState(false, false, false)
-	p.terminalErrActive = true
+	p.setTerminalError(p.opGen, 0, reason)
 	p.emitPlaybackState()
-	p.runtime.EmitPlaybackState(&PlaybackStateUpdate{Error: reason})
+	errUpdate := p.buildPlaybackStateUpdate(false)
+	if errUpdate == nil {
+		errUpdate = &PlaybackStateUpdate{}
+	}
+	errUpdate.Error = reason
+	errUpdate.OpGen = p.opGen
+	errUpdate.TerminalError = true
+	p.emitAuthoritativeUpdate(errUpdate)
 }
 
 func (p *AppPlayer) advanceNext(ctx context.Context, forceNext, drop bool) (bool, error) {
@@ -1563,11 +1647,10 @@ func (p *AppPlayer) updateVolume(newVal uint32) {
 	if newVal > player.MaxStateVolume {
 		newVal = player.MaxStateVolume
 	}
-	p.player.SetVolume(newVal)
-	p.runtime.State.LastVolume = &newVal
-	if err := p.runtime.State.Write(); err != nil {
-		p.runtime.Log.WithError(err).Error("failed writing state after volume change")
+	if p.player != nil {
+		p.player.SetVolume(newVal)
 	}
+	p.enqueueVolumePersist(newVal)
 	// Drain any pending report so a fresh value is never lost to the cap-1 buffer.
 	select {
 	case <-p.volumeUpdate:
@@ -1579,18 +1662,33 @@ func (p *AppPlayer) updateVolume(newVal uint32) {
 	}
 }
 
-func (p *AppPlayer) volumeUpdated(ctx context.Context) {
-	p.enqueueConnectPut(p.buildConnectPut(connectpb.PutStateReason_VOLUME_CHANGED))
+func (p *AppPlayer) volumeUpdated(_ context.Context) {
+	if job, ok := p.buildConnectPut(connectpb.PutStateReason_VOLUME_CHANGED); ok {
+		p.enqueueConnectPut(job)
+	}
 	p.emitPlaybackStateLight()
 }
 
 func (p *AppPlayer) stopPlayback(ctx context.Context) error {
-	p.player.Stop()
-	closeStream(p.primaryStream)
+	p.cancelActiveLoad()
+	p.cancelActivePageFetch()
+	p.loadGen++
+	p.latestLoadGen.Store(p.loadGen)
+	if p.player != nil {
+		p.player.Stop()
+	}
+	if p.installedStream != nil && p.installedStream != p.primaryStream {
+		closeStreamAsync(p.installedStream)
+	}
+	closeStreamAsync(p.primaryStream)
 	p.primaryStream = nil
+	p.installedStream = nil
 	p.resetPlaybackCaches(true)
+	p.installTrackList(nil)
 	p.state.reset()
-	if err := p.putConnectState(ctx, connectpb.PutStateReason_BECAME_INACTIVE); err != nil {
+	if p.connectPutLane != nil {
+		p.enqueueConnectStateImmediate(connectpb.PutStateReason_BECAME_INACTIVE)
+	} else if err := p.putConnectState(ctx, connectpb.PutStateReason_BECAME_INACTIVE); err != nil {
 		return fmt.Errorf("failed inactive state put: %w", err)
 	}
 	p.emitPlaybackState()
