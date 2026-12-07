@@ -75,6 +75,10 @@ type PlaybackStatus struct {
 	RepeatContext bool
 	RepeatTrack   bool
 	ContextURI    string
+	OpGen         uint64
+	ReqToken      int
+	EmittedAt     time.Time
+	TerminalError bool
 }
 
 type QueueItem struct {
