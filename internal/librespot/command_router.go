@@ -14,69 +14,75 @@ import (
 	"orpheus/internal/playbackdomain"
 )
 
+func (p *AppPlayer) prepareLocalPlayOrigin() {
+	if p.state == nil || p.state.player == nil {
+		return
+	}
+	p.state.setActive(true)
+	p.state.player.Suppressions = &connectpb.Suppressions{}
+	p.state.player.PlayOrigin = &connectpb.PlayOrigin{
+		FeatureIdentifier: "go-librespot",
+		FeatureVersion:    golibrespot.VersionNumberString(),
+	}
+}
+
 func (p *AppPlayer) handleTUIContextCommand(ctx context.Context, cmd TUICommand) (bool, error) {
 	switch cmd.Kind {
 	case TUICommandPlayContext:
-		spotCtx, err := p.sess.Spclient().ContextResolve(ctx, cmd.URI)
+		if p.asyncEnabled() {
+			p.prepareLocalPlayOrigin()
+			p.resolveAndLoadContextAsync(cmd.URI, nil, false, true, false, "", p.nextOpGen(), cmd.ReqToken, nil)
+			return true, nil
+		}
+		spotCtx, err := p.resolveContext(ctx, cmd.URI)
 		if err != nil {
 			return true, fmt.Errorf("failed resolving context: %w", err)
 		}
-		p.state.setActive(true)
+		p.prepareLocalPlayOrigin()
 		golibrespot.SetPaused(p.state.player, false)
-		p.state.player.Suppressions = &connectpb.Suppressions{}
-		p.state.player.PlayOrigin = &connectpb.PlayOrigin{
-			FeatureIdentifier: "go-librespot",
-			FeatureVersion:    golibrespot.VersionNumberString(),
-		}
 		return true, p.loadContext(ctx, spotCtx, nil, false, true)
 	case TUICommandPlayStation:
+		if p.asyncEnabled() {
+			p.prepareLocalPlayOrigin()
+			p.resolveAndLoadStationAsync(cmd.URI, nil, true, p.nextOpGen(), cmd.ReqToken)
+			return true, nil
+		}
 		stationCtx, err := resolveAutoplayContextWithRetry(ctx, func(resolveCtx context.Context) (*connectpb.Context, error) {
-			return p.sess.Spclient().ContextResolveAutoplay(resolveCtx, &playerpb.AutoplayContextRequest{
+			return p.resolveAutoplayContext(resolveCtx, &playerpb.AutoplayContextRequest{
 				ContextUri: new(cmd.URI),
 			})
 		}, waitAutoplayResolveRetry)
 		if err != nil {
 			return true, fmt.Errorf("failed resolving station for %s: %w", cmd.URI, err)
 		}
-		p.state.setActive(true)
+		p.prepareLocalPlayOrigin()
 		golibrespot.SetPaused(p.state.player, false)
-		p.state.player.Suppressions = &connectpb.Suppressions{}
-		p.state.player.PlayOrigin = &connectpb.PlayOrigin{
-			FeatureIdentifier: "go-librespot",
-			FeatureVersion:    golibrespot.VersionNumberString(),
-		}
 		return true, p.loadAutoplayContext(ctx, stationCtx, true)
 	case TUICommandPlayContextFromTrack:
 		targetID := golibrespot.NormalizeSpotifyId(cmd.TrackID)
 		if targetID == "" {
 			return false, fmt.Errorf("empty track ID for play-from-track")
 		}
+		if p.asyncEnabled() {
+			p.playFromCurrentContextTrackAsync(cmd.URI, targetID, p.nextOpGen(), cmd.ReqToken)
+			return true, nil
+		}
 		// Autoplay stations may not be resolvable again as ordinary contexts.
 		// Their selected upcoming tracks are already in the active TrackList,
 		// so seek that list directly before trying a Web API context resolve.
 		if p.seekCurrentContextTrack(ctx, cmd.URI, targetID) {
-			p.state.setActive(true)
+			p.prepareLocalPlayOrigin()
 			golibrespot.SetPaused(p.state.player, false)
-			p.state.player.Suppressions = &connectpb.Suppressions{}
-			p.state.player.PlayOrigin = &connectpb.PlayOrigin{
-				FeatureIdentifier: "go-librespot",
-				FeatureVersion:    golibrespot.VersionNumberString(),
-			}
 			p.bumpPrefetchGeneration()
 			p.syncPlayerTrackState(p.state.tracks, nil)
 			return true, p.loadCurrentTrackFromTransition(ctx, false, true, "play loaded context track")
 		}
-		spotCtx, err := p.sess.Spclient().ContextResolve(ctx, cmd.URI)
+		spotCtx, err := p.resolveContext(ctx, cmd.URI)
 		if err != nil {
 			return true, fmt.Errorf("failed resolving context: %w", err)
 		}
-		p.state.setActive(true)
+		p.prepareLocalPlayOrigin()
 		golibrespot.SetPaused(p.state.player, false)
-		p.state.player.Suppressions = &connectpb.Suppressions{}
-		p.state.player.PlayOrigin = &connectpb.PlayOrigin{
-			FeatureIdentifier: "go-librespot",
-			FeatureVersion:    golibrespot.VersionNumberString(),
-		}
 		skipTo := func(track *connectpb.ContextTrack) bool {
 			return golibrespot.NormalizeSpotifyId(track.Uri) == targetID
 		}
@@ -104,13 +110,12 @@ func (p *AppPlayer) handleTUIContextCommand(ctx context.Context, cmd TUICommand)
 		if err != nil {
 			return true, err
 		}
-		p.state.setActive(true)
-		golibrespot.SetPaused(p.state.player, false)
-		p.state.player.Suppressions = &connectpb.Suppressions{}
-		p.state.player.PlayOrigin = &connectpb.PlayOrigin{
-			FeatureIdentifier: "go-librespot",
-			FeatureVersion:    golibrespot.VersionNumberString(),
+		p.prepareLocalPlayOrigin()
+		if p.asyncEnabled() {
+			p.loadContextAsync(spotCtx, nil, false, true, false, "", p.nextOpGen(), cmd.ReqToken, nil)
+			return true, nil
 		}
+		golibrespot.SetPaused(p.state.player, false)
 		return true, p.loadContext(ctx, spotCtx, nil, false, true)
 	case TUICommandPlayTracks:
 		p.seedQueueMeta(cmd.Seed)
@@ -118,13 +123,12 @@ func (p *AppPlayer) handleTUIContextCommand(ctx context.Context, cmd TUICommand)
 		if err != nil {
 			return true, err
 		}
-		p.state.setActive(true)
-		golibrespot.SetPaused(p.state.player, false)
-		p.state.player.Suppressions = &connectpb.Suppressions{}
-		p.state.player.PlayOrigin = &connectpb.PlayOrigin{
-			FeatureIdentifier: "go-librespot",
-			FeatureVersion:    golibrespot.VersionNumberString(),
+		p.prepareLocalPlayOrigin()
+		if p.asyncEnabled() {
+			p.loadContextAsync(spotCtx, nil, false, true, false, "", p.nextOpGen(), cmd.ReqToken, nil)
+			return true, nil
 		}
+		golibrespot.SetPaused(p.state.player, false)
 		return true, p.loadContext(ctx, spotCtx, nil, false, true)
 	case TUICommandGetContextTracks:
 		resultCh := cmd.ResultCh
@@ -314,12 +318,22 @@ func (p *AppPlayer) handleTUIPlaybackCommand(ctx context.Context, cmd TUICommand
 	case TUICommandPause:
 		return true, p.pause(ctx)
 	case TUICommandResume:
+		if p.outputRecreateOnPlay && p.asyncEnabled() {
+			p.retryPlaybackAfterOutputFailureAsync(p.nextOpGen(), cmd.ReqToken)
+			return true, nil
+		}
 		return true, p.play(ctx)
 	case TUICommandSeek:
 		return true, p.seek(ctx, cmd.Position)
 	case TUICommandSkipNext:
+		if p.asyncEnabled() {
+			return true, p.skipNextAsync(nil, p.nextOpGen(), cmd.ReqToken, nil)
+		}
 		return true, p.skipNext(ctx, nil)
 	case TUICommandSkipPrev:
+		if p.asyncEnabled() {
+			return true, p.skipPrevAsync(true, p.nextOpGen(), cmd.ReqToken, nil)
+		}
 		return true, p.skipPrev(ctx, true)
 	case TUICommandSetVolume:
 		vol := min(uint32(cmd.Volume)*player.MaxStateVolume/p.runtime.Cfg.VolumeSteps, player.MaxStateVolume)
@@ -333,7 +347,7 @@ func (p *AppPlayer) handleTUIPlaybackCommand(ctx context.Context, cmd TUICommand
 			return true, nil
 		}
 		target := !p.state.player.Options.ShufflingContext
-		return true, p.setOptions(ctx, nil, nil, &target, nil)
+		return true, p.applySetOptions(ctx, nil, nil, &target, nil, cmd.ReqToken, nil)
 	case TUICommandCycleRepeat:
 		if p.state == nil || p.state.player == nil || p.state.player.Options == nil {
 			if p.runtime != nil {
@@ -347,12 +361,15 @@ func (p *AppPlayer) handleTUIPlaybackCommand(ctx context.Context, cmd TUICommand
 			Shuffle:       p.state.player.Options.ShufflingContext,
 		}
 		next := playbackdomain.NextRepeatTraversalOptions(curr)
-		return true, p.setOptions(ctx, &next.RepeatContext, &next.RepeatTrack, nil, nil)
+		return true, p.applySetOptions(ctx, &next.RepeatContext, &next.RepeatTrack, nil, nil, cmd.ReqToken, nil)
 	case TUICommandQueueRemove:
 		return true, p.queueRemove(cmd.QueueIndex)
 	case TUICommandQueueReorder:
 		return true, p.queueReorder(cmd.QueueIndex, cmd.QueueTargetIndex)
 	case TUICommandQueueJump:
+		if p.asyncEnabled() {
+			return true, p.queueJumpAsync(cmd.QueueIndex, p.nextOpGen(), cmd.ReqToken)
+		}
 		return true, p.queueJump(ctx, cmd.QueueIndex)
 	default:
 		return false, nil

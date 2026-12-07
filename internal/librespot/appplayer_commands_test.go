@@ -196,24 +196,24 @@ func TestMaybeEmitAfterDrop(t *testing.T) {
 
 func TestFlushConnectStateEnqueuesLatest(t *testing.T) {
 	p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), []string{"spotify:track:0000000000000000000000"})
-	p.connectPutJobs = make(chan connectPutJob, 1)
+	p.connectPutLane = newConnectPutLane()
 	p.pendingConnectPut = true
 	p.pendingConnectReason = connectpb.PutStateReason_PLAYER_STATE_CHANGED
 	p.flushConnectState()
 	p.pendingConnectPut = true
 	p.pendingConnectReason = connectpb.PutStateReason_VOLUME_CHANGED
 	p.flushConnectState()
-	select {
-	case job := <-p.connectPutJobs:
-		if job.inactive || job.reason != connectpb.PutStateReason_VOLUME_CHANGED {
-			t.Fatalf("expected the latest job, got %+v", job)
-		}
-	default:
+	job, ok := p.connectPutLane.dequeue(0)
+	if !ok {
 		t.Fatal("expected one enqueued PUT job")
 	}
-	select {
-	case job := <-p.connectPutJobs:
-		t.Fatalf("superseded jobs must be dropped, got %+v", job)
-	default:
+	if job.inactive || job.reason != connectpb.PutStateReason_VOLUME_CHANGED {
+		t.Fatalf("expected the latest job, got %+v", job)
+	}
+	if len(job.body) == 0 {
+		t.Fatal("expected pre-marshalled PutStateRequest body")
+	}
+	if extra, ok := p.connectPutLane.dequeue(0); ok {
+		t.Fatalf("superseded jobs must be dropped, got %+v", extra)
 	}
 }

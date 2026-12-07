@@ -1,5 +1,7 @@
 package librespot
 
+import "time"
+
 type TUICommandKind int
 
 const (
@@ -78,4 +80,15 @@ type PlaybackStateUpdate struct {
 
 	// Error carries a transport-level failure; the TUI surfaces it as playbackErr.
 	Error string
+
+	// StateGen is a monotonic owner-assigned snapshot sequence.
+	StateGen uint64
+	// OpGen correlates this update or failure with the owner operation generation.
+	OpGen uint64
+	// ReqToken echoes the originating TUI command request token when set.
+	ReqToken int
+	// EmittedAt records when the owner loop constructed this update.
+	EmittedAt time.Time
+	// TerminalError marks an authoritative terminal error retained until recovery.
+	TerminalError bool
 }
