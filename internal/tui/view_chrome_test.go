@@ -27,9 +27,9 @@ func TestLayoutThreeZoneCentersTitleOnTerminal(t *testing.T) {
 		return lipgloss.Width(line[:idx])
 	}
 
-	base := position("[▶ Playing]", "  84% "+strings.Repeat("▓", volumeBarW))
-	withRepeat := position("[▶ Playing]", "  84% "+strings.Repeat("▓", volumeBarW)+"  ↻")
-	withBoth := position("[▶ Playing]", "  84% "+strings.Repeat("▓", volumeBarW)+"  ⇄ ↻¹")
+	base := position("Playing", "  84% "+strings.Repeat("▓", volumeBarW))
+	withRepeat := position("Playing", "  84% "+strings.Repeat("▓", volumeBarW)+"  ↻")
+	withBoth := position("Playing", "  84% "+strings.Repeat("▓", volumeBarW)+"  ⇄ ↻¹")
 
 	want := (w - lipgloss.Width(title)) / 2
 	if base != want || withRepeat != want || withBoth != want {
@@ -100,6 +100,33 @@ func TestHeaderTextSharesCenterColumn(t *testing.T) {
 				t.Errorf("w=%d %s: header lines drift apart: titleMid=%d subMid=%d", w, tc.name, mid1, mid2)
 			}
 		}
+	}
+}
+
+func TestHeaderOwnsTrackMetadataAndCompactBarKeepsOnlyIconAndTime(t *testing.T) {
+	m := NewLoaderModel()
+	m.ui.width, m.ui.height = 80, 24
+	m.transport.status = &spotify.PlaybackStatus{
+		TrackName: "Track title", ArtistName: "Artist name", AlbumName: "Album name",
+		Playing: true, ProgressMS: 60_000, DurationMS: 180_000,
+	}
+	header := ansi.Strip(m.headerView())
+	if strings.Count(header, "\n") != 1 || strings.Contains(header, "─") {
+		t.Fatalf("regular header should have two rows and no divider: %q", header)
+	}
+	for _, text := range []string{"Track title", "Artist name", "Album name", "Playing"} {
+		if !strings.Contains(header, text) {
+			t.Errorf("regular header missing %q: %q", text, header)
+		}
+	}
+	if strings.Contains(header, "▶ Playing") || strings.Contains(header, "[Playing]") {
+		t.Fatalf("header duplicates the player bar glyph: %q", header)
+	}
+
+	m.ui.width, m.ui.height = 40, 12
+	bar := ansi.Strip(m.playerBarView())
+	if strings.Contains(bar, "playing") || !strings.Contains(bar, "▶") || !strings.Contains(bar, "1:00/3:00") {
+		t.Fatalf("compact player bar should keep only the glyph and time: %q", bar)
 	}
 }
 

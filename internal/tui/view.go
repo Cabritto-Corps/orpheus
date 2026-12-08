@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	headerH       = 3
+	headerH       = 2
 	tabBarH       = 2
 	playerBarH    = 2
 	playerBarGap  = 2
@@ -121,11 +121,6 @@ func (m model) pageView() string {
 	}
 }
 
-func (m model) playbackErrorLine() string {
-	message := strings.Join(strings.Fields(m.transport.playbackErr.Error()), " ")
-	return fitCell(m.styles.styleError.Render("! "+message), m.ui.width)
-}
-
 // No per-profile quantization here: the v2 renderer downsamples raw
 // SGR in frame content at output, so full fidelity is always emitted.
 func (s *themeStyles) bgSequence(c color.Color) string {
@@ -212,10 +207,10 @@ func (m model) bodyLayout() bodyLayout {
 		return layout
 	}
 
-	coverRows := max(0, bodyH-2-3)
+	coverRows := max(0, bodyH-3)
 	coverCols := coverRows * 2
-	leftW := min(m.ui.width-minRightW, max(minLeftW, coverCols+3))
-	coverCols, coverRows = squareDims(max(0, leftW-3), max(0, bodyH-5))
+	leftW := min(m.ui.width-minRightW, m.ui.width/2, max(minLeftW, coverCols+3))
+	coverCols, coverRows = squareDims(max(0, leftW-3), max(0, bodyH-3))
 	if coverCols < 6 || coverRows < 3 || m.ui.width-leftW < minRightW {
 		return layout
 	}

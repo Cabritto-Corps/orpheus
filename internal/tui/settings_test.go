@@ -350,6 +350,25 @@ func TestSettingsRootRowsDriveMenu(t *testing.T) {
 	}
 }
 
+func TestSettingsRestartNoticeIsQuietAndSeparate(t *testing.T) {
+	m, _, _, _ := newSettingsTestModel(t)
+	m.ui.width, m.ui.height = 100, 40
+	m.ui.settings.open = true
+	m.ui.settings.restartRequiredCrossfade = true
+	m.ui.settings.restartRequiredCache = true
+	view := m.settingsModalView()
+	notice := "Changes apply after restart"
+	if !strings.Contains(ansi.Strip(view), notice) {
+		t.Fatalf("settings root hides restart notice: %q", ansi.Strip(view))
+	}
+	if strings.Contains(ansi.Strip(view), "(restart)") {
+		t.Fatalf("settings values still repeat restart markers: %q", ansi.Strip(view))
+	}
+	if !strings.Contains(view, m.styles.styleModalHint.Render(notice)) {
+		t.Fatal("restart notice does not use the quiet modal hint style")
+	}
+}
+
 func TestKeysTableRendersRows(t *testing.T) {
 	m := guardModel(t, frameVariant{width: 100, height: 40, tab: tabPlaylists})
 	m.ui.settings.open = true

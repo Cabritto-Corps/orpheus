@@ -40,8 +40,8 @@ func (m model) handleWindowSizeMsg(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 func (m *model) syncBodySizes() {
 	layout := m.bodyLayout()
 	listInnerW := m.ui.width - 1
-	listInnerH := layout.bodyH - 4
-	searchListH := listInnerH - 2
+	listInnerH := layout.bodyH - 1
+	searchListH := layout.bodyH - 2
 	if layout.split {
 		listInnerW = layout.rightW - 1
 	}

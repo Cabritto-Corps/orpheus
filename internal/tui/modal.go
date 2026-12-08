@@ -138,11 +138,9 @@ func (s *themeStyles) modalFrame(termW, termH int, title, hint, body string, wan
 		box = reassertBgLines(box, seq)
 	}
 
-	// Transparent mode keeps no whitespace background: painting the page
-	// would reclaim the whole frame.
-	wsBg := color.Color(s.colorPage)
-	if s.transparentFrame() {
-		wsBg = lipgloss.NoColor{}
+	wsStyle := lipgloss.NewStyle()
+	if !s.transparentFrame() && s.colorProfile > colorprofile.Ascii {
+		wsStyle = wsStyle.Background(s.colorScrim)
 	}
 	return lipgloss.Place(
 		termW,
@@ -150,8 +148,8 @@ func (s *themeStyles) modalFrame(termW, termH int, title, hint, body string, wan
 		lipgloss.Center,
 		lipgloss.Center,
 		box,
-		lipgloss.WithWhitespaceChars("░"),
-		lipgloss.WithWhitespaceStyle(lipgloss.NewStyle().Foreground(s.colorScrim).Background(wsBg)),
+		lipgloss.WithWhitespaceChars(" "),
+		lipgloss.WithWhitespaceStyle(wsStyle),
 	)
 }
 
