@@ -111,7 +111,7 @@ func TestSweepWarmsFullQueueHeadFirst(t *testing.T) {
 		t.Fatalf("sweep drained in %d fetches, want 1 batch", n)
 	}
 	for _, url := range []string{prefetchNextURL, prefetchAfterURL} {
-		if m.ui.imgs.shouldQueueLoad(url) {
+		if m.ui.imgs.shouldQueueLoadWithCooldown(url, imageFetchFailCooldown) {
 			t.Fatalf("swept cover %q is not load-complete", url)
 		}
 		if enc := m.ui.imgs.encodedFor(url); enc == "" {
@@ -182,7 +182,7 @@ func TestSweptSkipSwapsWithoutFetch(t *testing.T) {
 		t.Fatalf("fetched %d times, want 1", n)
 	}
 	m.transport.status.AlbumImageURL = prefetchNextURL
-	if m.ui.imgs.shouldQueueLoad(prefetchNextURL) {
+	if m.ui.imgs.shouldQueueLoadWithCooldown(prefetchNextURL, imageFetchFailCooldown) {
 		t.Fatal("swept cover not load-complete")
 	}
 	if enc := m.ui.imgs.encodedFor(prefetchNextURL); enc == "" {
@@ -305,7 +305,7 @@ func TestRepushDeliversHeadCoverForWarmSkip(t *testing.T) {
 		queueIncluded: true,
 	})
 	runCmds(cmd)
-	if m.ui.imgs.shouldQueueLoad(prefetchNextURL) {
+	if m.ui.imgs.shouldQueueLoadWithCooldown(prefetchNextURL, imageFetchFailCooldown) {
 		t.Fatal("skipped-to cover is not warm after sweep")
 	}
 }

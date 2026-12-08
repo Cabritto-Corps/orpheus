@@ -310,7 +310,7 @@ func (c *imgCache) beginLoad(url string) bool {
 	return true
 }
 
-func (c *imgCache) shouldQueueLoad(url string) bool {
+func (c *imgCache) shouldQueueLoadWithCooldown(url string, cooldown time.Duration) bool {
 	c.mu.RLock()
 	if url == "" {
 		c.mu.RUnlock()
@@ -329,41 +329,11 @@ func (c *imgCache) shouldQueueLoad(url string) bool {
 	if !failed {
 		return true
 	}
-	if time.Since(t) < imageFetchFailCooldown {
+	if time.Since(t) < cooldown {
 		return false
 	}
 	c.mu.Lock()
-	if t2, ok := c.failedAt[url]; ok && time.Since(t2) >= imageFetchFailCooldown {
-		delete(c.failedAt, url)
-	}
-	c.mu.Unlock()
-	return true
-}
-
-func (c *imgCache) shouldQueuePriorityLoad(url string) bool {
-	c.mu.RLock()
-	if url == "" {
-		c.mu.RUnlock()
-		return false
-	}
-	if _, ok := c.imgs.Peek(url); ok && c.hasKittyEncodingLocked(url) {
-		c.mu.RUnlock()
-		return false
-	}
-	if _, ok := c.inflight[url]; ok {
-		c.mu.RUnlock()
-		return false
-	}
-	t, failed := c.failedAt[url]
-	c.mu.RUnlock()
-	if !failed {
-		return true
-	}
-	if time.Since(t) < imageFetchPriorityFailCooldown {
-		return false
-	}
-	c.mu.Lock()
-	if t2, ok := c.failedAt[url]; ok && time.Since(t2) >= imageFetchPriorityFailCooldown {
+	if t2, ok := c.failedAt[url]; ok && time.Since(t2) >= cooldown {
 		delete(c.failedAt, url)
 	}
 	c.mu.Unlock()

@@ -394,14 +394,6 @@ func (m model) handleSettingsTheme(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func itoa64(v int64) string {
-	return strconv.FormatInt(v, 10)
-}
-
-func formatSecondsFloat(v float64) string {
-	return strconv.FormatFloat(v, 'f', -1, 64)
-}
-
 func (m *model) saveAppSettings() {
 	s := &m.ui.settings
 	enabled := s.crossfadeEnabled
@@ -432,13 +424,13 @@ func (m model) handleSettingsKeysMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.ui.settings.mode = settingsModeRoot
 		return m, nil
 	case keyMatches(msg, k.QueueUp):
-		m.ui.settings.keysCursor = (m.ui.settings.keysCursor + len(settingsKeyActions) - 1) % len(settingsKeyActions)
+		m.ui.settings.keysCursor = (m.ui.settings.keysCursor + len(actionRegistry) - 1) % len(actionRegistry)
 		return m, nil
 	case keyMatches(msg, k.QueueDown):
-		m.ui.settings.keysCursor = (m.ui.settings.keysCursor + 1) % len(settingsKeyActions)
+		m.ui.settings.keysCursor = (m.ui.settings.keysCursor + 1) % len(actionRegistry)
 		return m, nil
 	case keyMatches(msg, k.Select):
-		action := settingsKeyActions[m.ui.settings.keysCursor].action
+		action := actionRegistry[m.ui.settings.keysCursor].action
 		m.ui.settings.mode = settingsModeCapture
 		m.ui.settings.captureKey = action
 		return m, nil
@@ -530,7 +522,7 @@ func captureKeyName(msg tea.KeyPressMsg) string {
 func (m model) settingsKeysTable(w, h int) *table.Model {
 	// Rows mirror the live keyMap — no cache.
 	keyW := 6
-	for _, entry := range settingsKeyActions {
+	for _, entry := range actionRegistry {
 		if lw := lipgloss.Width(m.primaryKeyLabel(entry.action)); lw+2 > keyW {
 			keyW = lw + 2
 		}
@@ -541,7 +533,7 @@ func (m model) settingsKeysTable(w, h int) *table.Model {
 		{Title: "Action", Width: colsW - keyW},
 		{Title: "Key", Width: keyW},
 	}
-	shown, start := scrollRows(settingsKeyActions, m.ui.settings.keysCursor, max(1, h-1))
+	shown, start := scrollRows(actionRegistry, m.ui.settings.keysCursor, max(1, h-1))
 	rows := make([]table.Row, 0, len(shown))
 	for i, entry := range shown {
 		cursor := "  "
@@ -719,7 +711,7 @@ func (m model) themeValue(preset string) string {
 }
 
 func settingsActionLabel(action string) string {
-	for _, entry := range settingsKeyActions {
+	for _, entry := range actionRegistry {
 		if entry.action == action {
 			return entry.label
 		}
@@ -730,7 +722,7 @@ func settingsActionLabel(action string) string {
 func settingsCrossfadeLabel(s *settingsModel) string {
 	label := "off"
 	if s.crossfadeEnabled {
-		label = "on, " + formatSecondsFloat(s.crossfadeSeconds)
+		label = "on, " + strconv.FormatFloat(s.crossfadeSeconds, 'f', -1, 64)
 	}
 	if s.restartRequiredCrossfade {
 		label += "  (restart)"
@@ -741,7 +733,7 @@ func settingsCrossfadeLabel(s *settingsModel) string {
 func settingsCacheLabel(s *settingsModel) string {
 	label := "off"
 	if s.cacheEnabled {
-		label = "on, " + itoa64(s.cacheSizeMB) + "MB"
+		label = "on, " + strconv.FormatInt(s.cacheSizeMB, 10) + "MB"
 	}
 	if s.restartRequiredCache {
 		label += "  (restart)"

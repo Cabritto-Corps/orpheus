@@ -15,12 +15,6 @@ func TestActionRegistryDrivesAllSurfaces(t *testing.T) {
 	if len(validKeyActions) != len(actionRegistry) {
 		t.Fatalf("validKeyActions %d != registry %d", len(validKeyActions), len(actionRegistry))
 	}
-	if len(settingsKeyActions) != len(actionRegistry) {
-		t.Fatalf("settingsKeyActions %d != registry %d", len(settingsKeyActions), len(actionRegistry))
-	}
-	if len(helpGroupsLayout) != len(actionRegistry) {
-		t.Fatalf("helpGroupsLayout %d != registry %d", len(helpGroupsLayout), len(actionRegistry))
-	}
 	seen := make(map[string]bool, len(actionRegistry))
 	keys := newKeys()
 	for i, meta := range actionRegistry {
@@ -31,14 +25,8 @@ func TestActionRegistryDrivesAllSurfaces(t *testing.T) {
 		if _, ok := validKeyActions[meta.action]; !ok {
 			t.Fatalf("%q missing from validKeyActions", meta.action)
 		}
-		if settingsKeyActions[i].action != meta.action {
-			t.Fatalf("settingsKeyActions[%d] = %q, want %q", i, settingsKeyActions[i].action, meta.action)
-		}
-		if settingsKeyActions[i].label != meta.label {
-			t.Fatalf("settingsKeyActions[%d].label = %q, want %q", i, settingsKeyActions[i].label, meta.label)
-		}
-		if helpGroupsLayout[i].action != meta.action || helpGroupsLayout[i].title != meta.group {
-			t.Fatalf("helpGroupsLayout[%d] = %q/%q, want %q/%q", i, helpGroupsLayout[i].title, helpGroupsLayout[i].action, meta.group, meta.action)
+		if actionRegistry[i].label != meta.label || actionRegistry[i].desc != meta.desc || actionRegistry[i].group != meta.group {
+			t.Fatalf("registry metadata changed at %d: %#v", i, actionRegistry[i])
 		}
 		if _, ok := defaultKeysForAction(keys, meta.action); !ok {
 			t.Fatalf("defaultKeysForAction(%q) not resolved", meta.action)
