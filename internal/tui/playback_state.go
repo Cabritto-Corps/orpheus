@@ -164,6 +164,7 @@ func (m *model) applyOptimisticSkip(next bool) {
 	if m.transport.status == nil {
 		return
 	}
+	m.freezeSessionTrack(m.transport.status)
 	m.transport.status.ProgressMS = 0
 	m.transport.status.Playing = true
 	m.transport.interpolationSyncAt = time.Time{}

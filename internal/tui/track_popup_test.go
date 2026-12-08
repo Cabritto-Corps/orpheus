@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"charm.land/bubbles/v2/list"
+	tea "charm.land/bubbletea/v2"
 
 	"orpheus/internal/librespot"
 	"orpheus/internal/spotify"
@@ -79,12 +81,54 @@ func TestPlayFromTrackSeedsPopupMetadata(t *testing.T) {
 		{ID: "t1", Name: "Song One", Artist: "Artist", DurationMS: 200000, ImageURL: "cover-1"},
 		{ID: "t2", Name: "", Artist: "Artist", DurationMS: 200000},
 	}
-	next, _ := m.playFromTrack(0)
+	next, _ := m.playFromTrack(trackPopupSelection{index: 0, id: "t1"})
 	cmd := <-next.(model).tuiCmdCh
 	if cmd.Kind != librespot.TUICommandPlayContextFromTrack || cmd.TrackID != "t1" {
 		t.Fatalf("wrong play-from-track command: %#v", cmd)
 	}
 	if len(cmd.Seed) != 1 || cmd.Seed[0].ID != "t1" || cmd.Seed[0].Name != "Song One" || cmd.Seed[0].ImageURL != "cover-1" {
 		t.Fatalf("popup play must seed named rows only: %#v", cmd.Seed)
+	}
+}
+
+func TestTrackPopupSelectionPreservesDuplicateOccurrence(t *testing.T) {
+	m := NewLoaderModel()
+	m.ui.width, m.ui.height = 100, 40
+	m.ui.trackPopupItems = []spotify.QueueItem{
+		{ID: "same-track", Name: "First occurrence"},
+		{ID: "same-track", Name: "Second occurrence"},
+	}
+	m.ui.trackPopupList = newTrackPopupList(m.styles, m.ui.width, m.ui.height)
+	m.ui.trackPopupWidth = m.ui.trackPopupList.Width() - 4
+	m.retruncateTrackPopupTitles()
+	m.ui.trackPopupList.Select(1)
+
+	selection, selected, err := m.selectedTrackPopupOccurrence()
+	if err != nil || !selected || selection.index != 1 || selection.id != "same-track" {
+		t.Fatalf("second duplicate selection = %+v, selected=%v, err=%v", selection, selected, err)
+	}
+
+	m.ui.trackPopupList.SetItems([]list.Item{trackItem{item: spotify.QueueItem{ID: "same-track"}}})
+	m.ui.trackPopupList.Select(0)
+	selection, selected, err = m.selectedTrackPopupOccurrence()
+	if err != nil || !selected || selection.index != 0 {
+		t.Fatalf("legacy selection should retain first-match behavior: %+v, selected=%v, err=%v", selection, selected, err)
+	}
+
+	m.ui.trackPopupList.SetItems([]list.Item{
+		trackItem{item: spotify.QueueItem{ID: "same-track"}, occurrence: 2, hasOccurrence: true},
+	})
+	m.ui.trackPopupList.Select(0)
+	selection, selected, err = m.selectedTrackPopupOccurrence()
+	var occurrenceErr trackPopupOccurrenceError
+	if !selected || !errors.As(err, &occurrenceErr) {
+		t.Fatalf("stale selected occurrence must return its typed error: %+v, selected=%v, err=%v", selection, selected, err)
+	}
+	m.ui.trackPopupOpen = true
+	next, _ := m.handleTrackPopupKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	got := next.(model)
+	if got.ui.trackPopupOpen || !errors.As(got.transport.playbackErr, &occurrenceErr) {
+		t.Fatalf("stale occurrence error was not surfaced after closing popup: open=%v error=%v",
+			got.ui.trackPopupOpen, got.transport.playbackErr)
 	}
 }

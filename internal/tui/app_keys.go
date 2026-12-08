@@ -31,13 +31,14 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	// Search is a global navigation command: it must work even if a local
 	// list filter is open, where most other global shortcuts are suppressed.
-	if keyMatches(msg, k.Search) {
+	searchEditing := m.ui.activeTab == tabSearch && m.browse.search.input.Focused()
+	if !searchEditing && (!filtering || !isPrintableKeyPress(msg)) && keyMatches(msg, k.Search) {
 		m.ui.activeTab = tabSearch
 		m.resetLibraryFilterOnEntry()
 		focus := m.browse.search.input.Focus()
 		return m, tea.Batch(focus, m.loadSelectedSearchCoverCmd(), m.kittyOverlayCmd())
 	}
-	if m.ui.activeTab == tabSearch && m.browse.search.input.Focused() {
+	if searchEditing {
 		return m.handleSearchKey(msg)
 	}
 
@@ -115,6 +116,10 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
+func isPrintableKeyPress(msg tea.KeyPressMsg) bool {
+	return msg.Mod == 0 && msg.Text != ""
+}
+
 func (m *model) resetLibraryFilterOnEntry() {
 	switch m.ui.activeTab {
 	case tabRecents:
@@ -129,12 +134,16 @@ func (m *model) resetLibraryFilterOnEntry() {
 
 func (m model) handleRecentsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := m.ui.keys
+	if m.transport.transition.Pending() && !isPrintableKeyPress(msg) && keyMatches(msg, k.Select) {
+		return m, nil
+	}
 	if m.browse.recentsList.FilterState() == list.Filtering {
-		if keyMatches(msg, k.Select) {
+		if !isPrintableKeyPress(msg) && keyMatches(msg, k.Select) {
 			if selected, ok := m.browse.recentsList.SelectedItem().(trackItem); ok {
 				return m.playRecentSong(selected.item)
 			}
 		}
+		return m.updateRecentsList(msg)
 	}
 	if keyMatches(msg, k.Select) {
 		if selected, ok := m.browse.recentsList.SelectedItem().(trackItem); ok {
@@ -151,12 +160,7 @@ func (m model) updateRecentsList(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		previousID = recentIdentity(selected.item.ID)
 	}
 	previousPage := m.browse.recentsList.Paginator.Page
-	var cmd tea.Cmd
-	if m.browse.recentsList.FilterState() == list.Filtering {
-		cmd = m.updateBrowseList(&m.browse.recentsList, msg)
-	} else {
-		m.browse.recentsList, cmd = m.browse.recentsList.Update(msg)
-	}
+	cmd := m.updateBrowseList(&m.browse.recentsList, msg)
 	current := selectedRecentImageURL(m.browse.recentsList)
 	currentID := ""
 	if selected, ok := m.browse.recentsList.SelectedItem().(trackItem); ok {
@@ -217,7 +221,7 @@ func (m *model) updateBrowseList(l *list.Model, msg tea.KeyPressMsg) tea.Cmd {
 func (m model) handlePlaylistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := m.ui.keys
 	if m.browse.playlistList.FilterState() == list.Filtering {
-		if keyMatches(msg, k.Select) {
+		if !isPrintableKeyPress(msg) && keyMatches(msg, k.Select) {
 			if sel, ok := m.browse.playlistList.SelectedItem().(playlistItem); ok {
 				return m.selectAndPlayPlaylist(sel)
 			}
@@ -266,7 +270,7 @@ func (m model) handlePlaylistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m model) handleAlbumKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := m.ui.keys
 	if m.browse.albumList.FilterState() == list.Filtering {
-		if keyMatches(msg, k.Select) {
+		if !isPrintableKeyPress(msg) && keyMatches(msg, k.Select) {
 			if sel, ok := m.browse.albumList.SelectedItem().(playlistItem); ok {
 				return m.selectAndPlayPlaylist(sel)
 			}
@@ -606,26 +610,55 @@ func (m model) handleTrackPopupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case keyMatches(msg, k.Quit):
 		return m, nil
 	case keyMatches(msg, k.Select):
-		sel, ok := m.ui.trackPopupList.SelectedItem().(trackItem)
-		if !ok {
+		selection, selected, err := m.selectedTrackPopupOccurrence()
+		if err != nil {
+			m.ui.trackPopupOpen = false
+			m.transport.playbackErr = err
+			return m, m.kittyOverlayCmd()
+		}
+		if !selected {
 			return m, nil
 		}
-		trackIndex := 0
-		for i, item := range m.ui.trackPopupItems {
-			if item.ID == sel.item.ID {
-				trackIndex = i
-				break
-			}
-		}
 		m.ui.trackPopupOpen = false
-		return m.playFromTrack(trackIndex)
+		return m.playFromTrack(selection)
 	}
 	var cmd tea.Cmd
 	m.ui.trackPopupList, cmd = m.ui.trackPopupList.Update(msg)
 	return m, cmd
 }
 
-func (m model) playFromTrack(trackIndex int) (tea.Model, tea.Cmd) {
+type trackPopupSelection struct {
+	index int
+	id    string
+}
+
+type trackPopupOccurrenceError struct{}
+
+func (trackPopupOccurrenceError) Error() string {
+	return "selected track occurrence is no longer available in this playlist"
+}
+
+func (m model) selectedTrackPopupOccurrence() (trackPopupSelection, bool, error) {
+	selected, ok := m.ui.trackPopupList.SelectedItem().(trackItem)
+	if !ok {
+		return trackPopupSelection{}, false, nil
+	}
+	if selected.hasOccurrence {
+		if selected.occurrence < 0 || selected.occurrence >= len(m.ui.trackPopupItems) ||
+			m.ui.trackPopupItems[selected.occurrence].ID != selected.item.ID {
+			return trackPopupSelection{}, true, trackPopupOccurrenceError{}
+		}
+		return trackPopupSelection{index: selected.occurrence, id: selected.item.ID}, true, nil
+	}
+	for i, item := range m.ui.trackPopupItems {
+		if item.ID == selected.item.ID {
+			return trackPopupSelection{index: i, id: selected.item.ID}, true, nil
+		}
+	}
+	return trackPopupSelection{}, true, trackPopupOccurrenceError{}
+}
+
+func (m model) playFromTrack(selection trackPopupSelection) (tea.Model, tea.Cmd) {
 	m.ui.activeTab = tabPlayer
 	m.freezeSessionTrack(m.transport.status)
 	if m.transport.status != nil && m.transport.status.TrackID != "" {
@@ -643,10 +676,7 @@ func (m model) playFromTrack(trackIndex int) (tea.Model, tea.Cmd) {
 	m.transport.interpolationProgressMS = 0
 	m.beginTransportTransition()
 
-	trackID := ""
-	if trackIndex >= 0 && trackIndex < len(m.ui.trackPopupItems) {
-		trackID = m.ui.trackPopupItems[trackIndex].ID
-	}
+	trackID := selection.id
 
 	if m.tuiCmdCh != nil {
 		seeds := make([]librespot.PlaybackStateQueueEntry, 0, len(m.ui.trackPopupItems))

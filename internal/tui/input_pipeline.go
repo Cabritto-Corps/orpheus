@@ -148,8 +148,8 @@ func (m *model) executePlaybackInput(action playbackInputKind, retryCount int) t
 			if !m.trySendTransportSkip(librespot.TUICommandSkipNext) {
 				return m.requeueFront(action, retryCount)
 			}
-			m.applyOptimisticSkip(true)
 			m.beginTransportTransition()
+			m.applyOptimisticSkip(true)
 			return nil
 		}
 		return nil
@@ -158,8 +158,8 @@ func (m *model) executePlaybackInput(action playbackInputKind, retryCount int) t
 			if !m.trySendTransportSkip(librespot.TUICommandSkipPrev) {
 				return m.requeueFront(action, retryCount)
 			}
-			m.applyOptimisticSkip(false)
 			m.beginTransportTransition()
+			m.applyOptimisticSkip(false)
 			return nil
 		}
 		return nil
