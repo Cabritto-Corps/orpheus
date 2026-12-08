@@ -151,7 +151,7 @@ func (m model) handleRecentsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.browse.recentsLoading = cmd != nil
 		return m, cmd
 	}
-	if keyMatches(msg, k.Select) && !isPrintableKeyPress(msg) {
+	if keyMatches(msg, k.Select) && (!filtering || !isPrintableKeyPress(msg)) {
 		if m.transport.transition.Pending() {
 			return m, nil
 		}
@@ -713,18 +713,14 @@ func (m model) playFromTrack(selection trackPopupSelection) (tea.Model, tea.Cmd)
 
 func (m model) selectAndPlayPlaylist(sel playlistItem) (tea.Model, tea.Cmd) {
 	m.preparePlaybackTransition(tabPlayer)
+	cmds := make([]tea.Cmd, 0, 2)
 	if m.tuiCmdCh != nil {
-		m.beginTransportTransition()
-		cmds := []tea.Cmd{
-			m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandPlayContext, URI: sel.summary.URI}),
-			m.loadImageCmd(sel.summary.ImageURL, true),
-		}
-		return m, tea.Batch(cmds...)
+		cmds = append(cmds, m.sendTUICommandOrRetry(librespot.TUICommand{
+			Kind: librespot.TUICommandPlayContext,
+			URI:  sel.summary.URI,
+		}))
 	}
-	cmds := []tea.Cmd{
-		m.loadImageCmd(sel.summary.ImageURL, true),
-	}
-	m.beginTransportTransition()
+	cmds = append(cmds, m.loadImageCmd(sel.summary.ImageURL, true))
 	return m, tea.Batch(cmds...)
 }
 

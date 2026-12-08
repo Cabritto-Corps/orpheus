@@ -631,6 +631,38 @@ func TestHandleTickMsgPlayerTabQueuesCurrentAlbumImageRefresh(t *testing.T) {
 	}
 }
 
+func TestHandleTickMsgPlayerTabUsesPriorityFailCooldown(t *testing.T) {
+	m := NewLoaderModel()
+	m.ui.activeTab = tabPlayer
+	m.transport.status = &spotify.PlaybackStatus{AlbumImageURL: "player-u1"}
+	m.ui.playerCoverRefreshTick = 0
+	m.ui.imgs.mu.Lock()
+	m.ui.imgs.failedAt["player-u1"] = time.Now().Add(-(imageFetchPriorityFailCooldown + time.Second))
+	m.ui.imgs.mu.Unlock()
+
+	nextModel, _ := m.Update(tickMsg{})
+	got := nextModel.(model)
+	if !hasInflightURL(got.ui.imgs, "player-u1") || got.ui.playerCoverRefreshTick != 0 {
+		t.Fatalf("tick after priority cooldown did not queue priority retry (inflight=%t tick=%d)",
+			hasInflightURL(got.ui.imgs, "player-u1"), got.ui.playerCoverRefreshTick)
+	}
+
+	recent := NewLoaderModel()
+	recent.ui.activeTab = tabPlayer
+	recent.transport.status = &spotify.PlaybackStatus{AlbumImageURL: "player-u2"}
+	recent.ui.playerCoverRefreshTick = 0
+	recent.ui.imgs.mu.Lock()
+	recent.ui.imgs.failedAt["player-u2"] = time.Now().Add(-time.Second)
+	recent.ui.imgs.mu.Unlock()
+
+	nextModel, _ = recent.Update(tickMsg{})
+	got = nextModel.(model)
+	if hasInflightURL(got.ui.imgs, "player-u2") || got.ui.playerCoverRefreshTick != 1 {
+		t.Fatalf("tick inside priority cooldown unexpectedly queued retry (inflight=%t tick=%d)",
+			hasInflightURL(got.ui.imgs, "player-u2"), got.ui.playerCoverRefreshTick)
+	}
+}
+
 func TestCoverQueueDedupesAndDrains(t *testing.T) {
 	m := NewLoaderModel()
 	m.enqueueCoverURL("u1")

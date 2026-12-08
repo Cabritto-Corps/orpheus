@@ -32,7 +32,6 @@ type themeStyles struct {
 	styleHeaderCenter, styleHeaderSub, styleHeaderVolume                  lipgloss.Style
 	styleError, styleDimmed, styleDivider, styleSectionLabel              lipgloss.Style
 	stylePlaylistName, stylePlaylistOwner                                 lipgloss.Style
-	styleTrackName, styleArtistName, styleAlbumName                       lipgloss.Style
 	styleQueueHeader, styleQueueTrack, styleQueueCursor                   lipgloss.Style
 	styleQueueSelected, stylePlayerTime, styleProgressBarEmpty            lipgloss.Style
 	styleTrackPopupTitle, styleTrackPopupLoading, styleTrackPopupHint     lipgloss.Style
@@ -208,18 +207,6 @@ func buildThemeStyles(st themeState) *themeStyles {
 	s.stylePlaylistOwner = lipgloss.NewStyle().
 		Italic(s.themeItalicDescs).
 		Foreground(s.colorGray)
-
-	s.styleTrackName = lipgloss.NewStyle().
-		Bold(s.themeBoldTitles).
-		Foreground(s.colorOffWhite)
-
-	s.styleArtistName = lipgloss.NewStyle().
-		Italic(s.themeItalicDescs).
-		Foreground(s.colorGray)
-
-	s.styleAlbumName = lipgloss.NewStyle().
-		Italic(s.themeItalicDescs).
-		Foreground(s.colorMutedBlue)
 
 	s.styleQueueHeader = lipgloss.NewStyle().
 		Foreground(s.colorMutedBlue)

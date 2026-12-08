@@ -128,7 +128,7 @@ func (m model) playlistBrowserPanel(w, h int) string {
 
 	var inner string
 	if m.browse.playlistsErr != nil && len(m.browse.playlistList.Items()) == 0 {
-		inner = m.styles.styleDimmed.Render(truncate("Press "+m.ui.keys.Refresh.Help().Key+" to retry", max(1, w)))
+		inner = m.retryHint(w)
 	} else if m.startupPending() || (m.browse.playlistsLoading && len(m.browse.playlistList.Items()) == 0) {
 		// "No playlists yet" during load reads as data loss; keep spinning.
 		inner = m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
@@ -233,18 +233,23 @@ func (m model) searchTabView() string {
 	return m.splitTabView(layout, left, m.searchBrowserPanel(layout.rightWOrFull(m.ui.width), layout.bodyH))
 }
 
+func (m model) retryHint(w int) string {
+	return m.styles.styleDimmed.Render(truncate("Press "+m.ui.keys.Refresh.Help().Key+" to retry", max(1, w)))
+}
+
 func (m model) recentsTabView() string {
 	layout := m.bodyLayout()
 	left := ""
 	if layout.split {
 		left = m.recentsPreviewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
 	}
-	inner := m.recentsListBody()
-	right := m.libraryBrowserPanel(layout.rightWOrFull(m.ui.width), layout.bodyH, m.recentsCountLabel(), inner)
+	rightW := layout.rightWOrFull(m.ui.width)
+	inner := m.recentsListBody(rightW)
+	right := m.libraryBrowserPanel(rightW, layout.bodyH, m.recentsCountLabel(), inner)
 	return m.splitTabView(layout, left, right)
 }
 
-func (m model) recentsListBody() string {
+func (m model) recentsListBody(w int) string {
 	if m.startupPending() {
 		return m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
 	}
@@ -253,7 +258,7 @@ func (m model) recentsListBody() string {
 			return m.styles.styleDimmed.Render(m.ui.spinner.View() + " Loading recent tracks…")
 		}
 		if m.browse.recentsLoadErr != nil {
-			return m.styles.styleDimmed.Render("Press " + m.ui.keys.Refresh.Help().Key + " to retry")
+			return m.retryHint(w)
 		}
 		return m.styles.styleDimmed.Render("No recent tracks")
 	}
@@ -308,7 +313,7 @@ func (m model) searchBrowserPanel(w, h int) string {
 	var inner string
 	switch {
 	case s.err != nil && len(s.list.Items()) == 0:
-		inner = m.styles.styleDimmed.Render("Press " + m.ui.keys.Refresh.Help().Key + " to retry")
+		inner = m.retryHint(w)
 	case len(s.list.Items()) == 0 && s.query == "":
 		inner = ""
 	case len(s.list.Items()) == 0 && !s.loading:
@@ -370,7 +375,7 @@ func (m model) albumBrowserPanel(w, h int) string {
 
 	var inner string
 	if m.browse.playlistsErr != nil && len(m.browse.albumList.Items()) == 0 {
-		inner = m.styles.styleDimmed.Render(truncate("Press "+m.ui.keys.Refresh.Help().Key+" to retry", max(1, w)))
+		inner = m.retryHint(w)
 	} else if m.startupPending() || (m.browse.playlistsLoading && len(m.browse.albumList.Items()) == 0) {
 		inner = m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
 	} else if m.browse.albumsForbidden && len(m.browse.albumList.Items()) == 0 {

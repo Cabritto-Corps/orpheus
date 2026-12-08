@@ -123,10 +123,10 @@ func (m *model) setPlaybackErr(err error, terminal bool) {
 	m.transport.playbackErrTerminal = terminal
 }
 
-func (m *model) dismissActiveError() bool {
+func (m *model) dismissActiveError() {
 	if m.transport.playbackErr != nil {
 		m.setPlaybackErr(nil, false)
-		return true
+		return
 	}
 	switch m.ui.activeTab {
 	case tabPlaylists:
@@ -141,10 +141,7 @@ func (m *model) dismissActiveError() bool {
 		m.browse.recentsLoadErr = nil
 	case tabSearch:
 		m.browse.search.err = nil
-	default:
-		return false
 	}
-	return true
 }
 
 func (m model) errorStripView() string {

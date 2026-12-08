@@ -11,9 +11,8 @@ import (
 
 // artRect is the exact cell rect the art occupies and whether a frame ring
 // insets it: the single source the ANSI renderer and the kitty overlay both
-// derive from, so the two never disagree. The anchor is layout-invariant
-// (panel label + divider above, panel flush left), so the rect derives from
-// cell dims alone.
+// derive from, so the two never disagree. The left cover panel starts flush
+// at bodyStartRow1Based, col 1, so the rect derives from layout origin and cell dims.
 type artRect struct {
 	row, col int
 	cols     int
