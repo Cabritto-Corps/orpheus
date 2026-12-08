@@ -357,6 +357,9 @@ func (p *AppPlayer) skipPrevAsync(allowSeeking bool, opGen uint64, reqToken int,
 		return fmt.Errorf("no current track")
 	}
 	if allowSeeking && p.currentPositionMs() > 3000 {
+		if p.pendingPageAction != nil && p.pendingPageAction.kind == pageActionAdvance {
+			p.clearPendingPageAction(nil)
+		}
 		err := p.seek(context.Background(), 0)
 		replyDealer(dealerReq, err == nil)
 		return err

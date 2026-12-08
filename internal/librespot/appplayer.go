@@ -95,7 +95,6 @@ type AppPlayer struct {
 	outputStream    *player.Stream
 	outputStreamGen uint64
 	outputSecondary *player.Stream
-	outputStopGen   uint64
 
 	// autoplaySourceContextURI remembers the playlist/track context that
 	// produced a Spotify autoplay station so subsequent station rollovers can
@@ -1163,7 +1162,6 @@ func (p *AppPlayer) Close() {
 		// Stop the player (output goroutine) before freeing cgo decoders; reversed,
 		// the output goroutine reads a closed stream.
 		p.outputOpMu.Lock()
-		p.outputStopGen++
 		p.latestLoadGen.Add(1)
 		if p.player != nil {
 			p.player.Close()
