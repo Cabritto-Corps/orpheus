@@ -81,7 +81,9 @@ func (p playlistItem) Description() string {
 }
 
 type trackItem struct {
-	item spotify.QueueItem
+	item          spotify.QueueItem
+	occurrence    int
+	hasOccurrence bool
 }
 
 type searchResultItem struct {

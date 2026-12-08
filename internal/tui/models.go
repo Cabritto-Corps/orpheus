@@ -119,6 +119,7 @@ type searchModel struct {
 
 type uiModel struct {
 	activeTab               tab
+	terminalBG              terminalBGState
 	helpOpen                bool
 	authLoginURL            string
 	authLoginOpen           bool

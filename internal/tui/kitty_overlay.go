@@ -32,7 +32,7 @@ func (r artRect) empty() bool {
 func (m model) coverArt(cellCols, cellRows int) artRect {
 	cols, rows := cellCols, cellRows
 	framed := m.styles.coverFrameFits(cols, rows)
-	row, col := bodyStartRow1Based+2, 1
+	row, col := m.bodyLayout().bodyStartRow1Based+2, 1
 	if framed {
 		cols, rows = cols-2, rows-2
 		row, col = row+1, col+1
