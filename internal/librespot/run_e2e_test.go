@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,12 +18,15 @@ import (
 	"github.com/elxgy/go-librespot/dealer"
 	"github.com/elxgy/go-librespot/player"
 	connectpb "github.com/elxgy/go-librespot/proto/spotify/connectstate"
+	metadatapb "github.com/elxgy/go-librespot/proto/spotify/metadata"
 	"github.com/elxgy/go-librespot/spclient"
 	"github.com/elxgy/go-librespot/tracks"
 	"google.golang.org/protobuf/proto"
 )
 
 type runHarness struct {
+	streamMu sync.RWMutex
+	streamFn func(context.Context, golibrespot.SpotifyId, int64) (*player.Stream, error)
 	player   *AppPlayer
 	tuiCmdCh chan TUICommand
 	updates  <-chan *PlaybackStateUpdate
@@ -64,6 +68,15 @@ func newRunHarness(t *testing.T, uris []string) *runHarness {
 
 func (h *runHarness) start(t *testing.T) {
 	t.Helper()
+	h.streamFn = h.player.newStreamFn
+	if h.streamFn != nil {
+		h.player.newStreamFn = func(ctx context.Context, id golibrespot.SpotifyId, pos int64) (*player.Stream, error) {
+			h.streamMu.RLock()
+			fn := h.streamFn
+			h.streamMu.RUnlock()
+			return fn(ctx, id, pos)
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
 	go h.player.Run(ctx, h.tuiCmdCh)
@@ -78,6 +91,12 @@ func (h *runHarness) start(t *testing.T) {
 		cancel()
 		h.player.Close()
 	})
+}
+
+func (h *runHarness) setStreamFn(fn func(context.Context, golibrespot.SpotifyId, int64) (*player.Stream, error)) {
+	h.streamMu.Lock()
+	h.streamFn = fn
+	h.streamMu.Unlock()
 }
 
 func waitForUpdate(t *testing.T, ch <-chan *PlaybackStateUpdate, timeout time.Duration, pred func(*PlaybackStateUpdate) bool) *PlaybackStateUpdate {
@@ -179,7 +198,7 @@ func TestRunRemainsResponsiveDuringBlockedColdLoadAndCancelsOnClose(t *testing.T
 
 	// Hold a new cold stream load and verify Close() exits within 2s.
 	streamBlocked := make(chan struct{})
-	h.player.newStreamFn = func(ctx context.Context, _ golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+	h.setStreamFn(func(ctx context.Context, _ golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
 		select {
 		case <-streamBlocked:
 		default:
@@ -187,7 +206,7 @@ func TestRunRemainsResponsiveDuringBlockedColdLoadAndCancelsOnClose(t *testing.T
 		}
 		<-ctx.Done()
 		return nil, ctx.Err()
-	}
+	})
 	h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayTrack, URI: u1}
 	select {
 	case <-streamBlocked:
@@ -244,7 +263,7 @@ func TestRunRetainsActiveStreamOnRecoverableFailureAndNoLatePromotion(t *testing
 	u2Release := make(chan struct{})
 	var lateSrc *fakeAudioSource
 	var mu sync.Mutex
-	h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+	h.setStreamFn(func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
 		if id.Uri() == u2 {
 			close(u2Started)
 			<-u2Release
@@ -256,7 +275,7 @@ func TestRunRetainsActiveStreamOnRecoverableFailureAndNoLatePromotion(t *testing
 		}
 		s, _ := newSkipTestStream(t, id.Uri(), 60_000)
 		return s, nil
-	}
+	})
 
 	h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayTrack, URI: u2}
 	<-u2Started
@@ -1029,4 +1048,509 @@ func TestDetachedPagingShuffleFetchesPagesOffLoop(t *testing.T) {
 	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
 		return u.ShuffleState
 	})
+}
+
+type controllableAudioSource struct {
+	mu       sync.Mutex
+	closed   bool
+	allowEOF bool
+}
+
+func (f *controllableAudioSource) Close() error {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *controllableAudioSource) triggerEOF() {
+	f.mu.Lock()
+	f.allowEOF = true
+	f.mu.Unlock()
+}
+
+func (f *controllableAudioSource) SetPositionMs(int64) error { return nil }
+func (f *controllableAudioSource) PositionMs() int64         { return 0 }
+
+func (f *controllableAudioSource) Read(buf []float32) (int, error) {
+	f.mu.Lock()
+	done := f.closed || f.allowEOF
+	f.mu.Unlock()
+	if done {
+		return 0, io.EOF
+	}
+	n := min(len(buf), 2)
+	clear(buf[:n])
+	time.Sleep(2 * time.Millisecond)
+	return n, nil
+}
+
+func newControllableTestStream(t *testing.T, uri string, durationMs int32) (*player.Stream, *controllableAudioSource) {
+	t.Helper()
+	id, err := golibrespot.SpotifyIdFromUri(uri)
+	if err != nil {
+		t.Fatalf("parse uri %s: %v", uri, err)
+	}
+	name, duration := "test", durationMs
+	src := &controllableAudioSource{}
+	return &player.Stream{
+		Media: golibrespot.NewMediaFromTrack(&metadatapb.Track{
+			Gid:      id.Id(),
+			Name:     &name,
+			Duration: &duration,
+		}),
+		Source: src,
+	}, src
+}
+
+func seedActiveControllablePrimary(t *testing.T, h *runHarness, tl *tracks.List, uri string, durationMs int32, posMs int64) *controllableAudioSource {
+	t.Helper()
+	h.player.state.tracks = tl
+	h.player.syncPlayerTrackState(tl, nil)
+	s, src := newControllableTestStream(t, uri, durationMs)
+	h.player.primaryStream = s
+	h.player.installedStream = s
+	if err := h.player.player.SetPrimaryStream(s.Source, false, false); err != nil {
+		t.Fatalf("seed primary stream: %v", err)
+	}
+	gen := h.player.player.StreamGen()
+	h.player.outputOpMu.Lock()
+	h.player.outputStream = s
+	h.player.outputStreamGen = gen
+	h.player.outputOpMu.Unlock()
+	h.player.activeStreamGen = gen
+	h.player.setPlayerTransportState(true, false, false)
+	h.player.setPlayerPositionAtNow(posMs)
+	return src
+}
+
+func TestTransferQueuedTrackAheadOfContextStart(t *testing.T) {
+	u0, u1, u2 := makeTrackURI(10), makeTrackURI(11), makeTrackURI(12)
+	queuedTrack := &connectpb.ContextTrack{
+		Uri:      makeTrackURI(99),
+		Uid:      "q0",
+		Metadata: map[string]string{"is_queued": "true"},
+	}
+
+	cases := []struct {
+		name         string
+		currentUID   string
+		wantUpcoming []string
+		wantResume   []string
+	}{
+		{
+			name:         "current_uid_at_index_0",
+			currentUID:   "u0",
+			wantUpcoming: []string{u0, u1, u2},
+			wantResume:   []string{u0, u1},
+		},
+		{
+			name:         "unknown_current_uid",
+			currentUID:   "u9",
+			wantUpcoming: []string{u0, u1, u2},
+			wantResume:   []string{u0, u1},
+		},
+		{
+			name:         "mid_context_uid_preserved",
+			currentUID:   "u1",
+			wantUpcoming: []string{u1, u2},
+			wantResume:   []string{u1, u2},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctxTracks := []*connectpb.ContextTrack{
+				{Uri: u0, Uid: "u0"},
+				{Uri: u1, Uid: "u1"},
+				{Uri: u2, Uid: "u2"},
+			}
+			ts := &connectpb.TransferState{
+				Options: &connectpb.ContextPlayerOptions{},
+				CurrentSession: &connectpb.Session{
+					CurrentUid: tc.currentUID,
+					Context: &connectpb.Context{
+						Uri:   "spotify:playlist:queued-start",
+						Pages: []*connectpb.ContextPage{{Tracks: ctxTracks}},
+					},
+				},
+				Playback: &connectpb.Playback{
+					CurrentTrack: queuedTrack,
+					Timestamp:    time.Now().UnixMilli(),
+				},
+				Queue: &connectpb.Queue{
+					Tracks:         []*connectpb.ContextTrack{queuedTrack},
+					IsPlayingQueue: true,
+				},
+			}
+
+			p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), []string{makeTrackURI(1)})
+			p.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+				s, _ := newSkipTestStream(t, id.Uri(), 30_000)
+				return s, nil
+			}
+			payload, err := proto.Marshal(ts)
+			if err != nil {
+				t.Fatalf("marshal transfer state: %v", err)
+			}
+			var req dealer.RequestPayload
+			req.Command.Endpoint = "transfer"
+			req.Command.Data = payload
+			if err := p.handlePlayerCommand(context.Background(), req); err != nil {
+				t.Fatalf("transfer failed: %v", err)
+			}
+
+			if cur := p.state.tracks.CurrentTrack(); cur == nil || cur.Uri != queuedTrack.Uri {
+				t.Fatalf("CurrentTrack() = %+v, want %s", cur, queuedTrack.Uri)
+			}
+			upcoming := p.state.tracks.UpcomingTracksLoaded(10)
+			if len(upcoming) != len(tc.wantUpcoming) {
+				t.Fatalf("UpcomingTracksLoaded(10) len = %d, want %d (%+v)", len(upcoming), len(tc.wantUpcoming), upcoming)
+			}
+			for i, wantURI := range tc.wantUpcoming {
+				if upcoming[i].Uri != wantURI {
+					t.Fatalf("upcoming[%d] = %s, want %s", i, upcoming[i].Uri, wantURI)
+				}
+			}
+
+			for i, wantURI := range tc.wantResume {
+				if !p.state.tracks.GoNext(context.Background()) {
+					t.Fatalf("GoNext step %d returned false, want %s", i, wantURI)
+				}
+				if got := p.state.tracks.CurrentTrack().Uri; got != wantURI {
+					t.Fatalf("after GoNext step %d, CurrentTrack() = %s, want %s", i, got, wantURI)
+				}
+			}
+		})
+	}
+}
+
+func TestRunAutoAdvanceAcrossPageBoundary(t *testing.T) {
+	u1, u2, u3 := makeTrackURI(1), makeTrackURI(2), makeTrackURI(3)
+
+	for _, mode := range []string{"player_not_playing", "end_guard"} {
+		t.Run(mode, func(t *testing.T) {
+			var pageFetches atomic.Int32
+			pageStarted := make(chan struct{}, 1)
+			sp := newTestSpclient(t, func(w http.ResponseWriter, r *http.Request) {
+				pageFetches.Add(1)
+				select {
+				case pageStarted <- struct{}{}:
+				default:
+				}
+				_ = json.NewEncoder(w).Encode(&connectpb.ContextPage{
+					PageUrl: "hm://page/1",
+					Tracks:  []*connectpb.ContextTrack{{Uri: u2, Uid: "u2"}, {Uri: u3, Uid: "u3"}},
+				})
+			})
+
+			tl, err := tracks.NewTrackListFromContext(context.Background(), noopLogger{}, sp, &connectpb.Context{
+				Uri: "spotify:playlist:auto-paged",
+				Pages: []*connectpb.ContextPage{{
+					PageUrl:     "hm://page/0",
+					NextPageUrl: "hm://page/1",
+					Tracks:      []*connectpb.ContextTrack{{Uri: u1, Uid: "u1"}},
+				}},
+			}, 0)
+			if err != nil {
+				t.Fatalf("new track list: %v", err)
+			}
+			if !tl.GoNext(context.Background()) {
+				t.Fatal("expected initial track u1")
+			}
+
+			h := newRunHarness(t, []string{u1})
+			src1 := seedActiveControllablePrimary(t, h, tl, u1, 60_000, 60_000)
+			h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+				s, _ := newControllableTestStream(t, id.Uri(), 60_000)
+				return s, nil
+			}
+			h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+			h.start(t)
+
+			if mode == "player_not_playing" {
+				src1.triggerEOF()
+				select {
+				case <-pageStarted:
+				case <-time.After(350 * time.Millisecond):
+					t.Fatal("expected player_not_playing to trigger page fetch before end_guard")
+				}
+			} else {
+				select {
+				case <-pageStarted:
+				case <-time.After(2 * time.Second):
+					t.Fatal("expected end_guard ticker to trigger page fetch")
+				}
+			}
+
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+				return u.TrackID == golibrespot.NormalizeSpotifyId(u2) && u.Playing && u.QueueIncluded && u.Error == ""
+			})
+			if pageFetches.Load() != 1 {
+				t.Fatalf("page fetches = %d, want 1", pageFetches.Load())
+			}
+			if h.player.advanceInFlight.Load() {
+				t.Fatal("advanceInFlight remained set after page-boundary auto-advance completed")
+			}
+		})
+	}
+}
+
+func TestRunInterruptInFlightAdvanceResetsGuardAndAllowsSubsequentAdvance(t *testing.T) {
+	u1, u2 := makeTrackURI(1), makeTrackURI(2)
+	u10, u11 := makeTrackURI(10), makeTrackURI(11)
+
+	for _, mode := range []string{"new_context_play", "stop_command"} {
+		t.Run(mode, func(t *testing.T) {
+			pageStarted := make(chan struct{}, 1)
+			pageRelease := make(chan struct{})
+			var releaseOnce sync.Once
+			releasePage := func() { releaseOnce.Do(func() { close(pageRelease) }) }
+			t.Cleanup(releasePage)
+
+			sp := newTestSpclient(t, func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case pageStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-pageRelease:
+				case <-r.Context().Done():
+					return
+				}
+				_ = json.NewEncoder(w).Encode(&connectpb.ContextPage{
+					PageUrl: "hm://page/1",
+					Tracks:  []*connectpb.ContextTrack{{Uri: u2, Uid: "u2"}},
+				})
+			})
+
+			tl, err := tracks.NewTrackListFromContext(context.Background(), noopLogger{}, sp, &connectpb.Context{
+				Uri: "spotify:playlist:interrupt-paged",
+				Pages: []*connectpb.ContextPage{{
+					PageUrl:     "hm://page/0",
+					NextPageUrl: "hm://page/1",
+					Tracks:      []*connectpb.ContextTrack{{Uri: u1, Uid: "u1"}},
+				}},
+			}, 0)
+			if err != nil {
+				t.Fatalf("new track list: %v", err)
+			}
+			if !tl.GoNext(context.Background()) {
+				t.Fatal("expected initial track u1")
+			}
+
+			h := newRunHarness(t, []string{u1})
+			h.player.state.setActive(true)
+			src1 := seedActiveControllablePrimary(t, h, tl, u1, 60_000, 60_000)
+
+			var srcMu sync.Mutex
+			var src10 *controllableAudioSource
+			resolveStarted := make(chan struct{}, 1)
+			resolveRelease := make(chan struct{})
+			var resolveReleaseOnce sync.Once
+			releaseResolve := func() { resolveReleaseOnce.Do(func() { close(resolveRelease) }) }
+			t.Cleanup(releaseResolve)
+			h.player.resolveContextFn = func(ctx context.Context, uri string) (*connectpb.Context, error) {
+				if mode == "new_context_play" {
+					select {
+					case resolveStarted <- struct{}{}:
+					default:
+					}
+					select {
+					case <-resolveRelease:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return &connectpb.Context{
+					Uri: uri,
+					Pages: []*connectpb.ContextPage{{
+						Tracks: []*connectpb.ContextTrack{
+							{Uri: u10, Uid: "u10"},
+							{Uri: u11, Uid: "u11"},
+						},
+					}},
+				}, nil
+			}
+			h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+				s, src := newControllableTestStream(t, id.Uri(), 60_000)
+				if id.Uri() == u10 {
+					srcMu.Lock()
+					src10 = src
+					srcMu.Unlock()
+				}
+				return s, nil
+			}
+			h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+			h.start(t)
+
+			// Trigger an in-flight auto-advance across the blocked page boundary.
+			src1.triggerEOF()
+			select {
+			case <-pageStarted:
+			case <-time.After(2 * time.Second):
+				t.Fatal("expected auto-advance page fetch to start")
+			}
+			if !h.player.advanceInFlight.Load() {
+				t.Fatal("expected advanceInFlight to be true while page-boundary advance is blocked")
+			}
+
+			if mode == "new_context_play" {
+				h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContext, URI: "spotify:playlist:replacement"}
+				select {
+				case <-resolveStarted:
+				case <-time.After(2 * time.Second):
+					t.Fatal("expected superseding context resolve to start")
+				}
+				if h.player.advanceInFlight.Load() {
+					t.Fatal("advanceInFlight remained set after superseding context play started")
+				}
+				releaseResolve()
+				waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+					return u.TrackID == golibrespot.NormalizeSpotifyId(u10) && u.Playing && u.QueueIncluded && u.Error == ""
+				})
+				releasePage()
+				if h.player.advanceInFlight.Load() {
+					t.Fatal("advanceInFlight remained set after superseding context play committed")
+				}
+			} else {
+				clusterPayload, err := proto.Marshal(&connectpb.ClusterUpdate{
+					Cluster: &connectpb.Cluster{
+						ActiveDeviceId: "other-device",
+						PlayerState:    &connectpb.PlayerState{Timestamp: time.Now().UnixMilli() + 1000},
+					},
+				})
+				if err != nil {
+					t.Fatalf("marshal cluster update: %v", err)
+				}
+				h.msgCh <- dealer.Message{
+					Uri:     "hm://connect-state/v1/cluster",
+					Payload: clusterPayload,
+				}
+				waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+					return !u.Playing && u.TrackID == ""
+				})
+				releasePage()
+				if h.player.advanceInFlight.Load() {
+					t.Fatal("advanceInFlight remained set after stop command")
+				}
+				h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContext, URI: "spotify:playlist:after-stop"}
+				waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+					return u.TrackID == golibrespot.NormalizeSpotifyId(u10) && u.Playing && u.QueueIncluded && u.Error == ""
+				})
+			}
+
+			// Verify subsequent auto-advance from u10 to u11 still works cleanly.
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandSeek, Position: 59_980}
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+				return u.TrackID == golibrespot.NormalizeSpotifyId(u10) && u.ProgressMS >= 59_000
+			})
+			srcMu.Lock()
+			s10 := src10
+			srcMu.Unlock()
+			if s10 == nil {
+				t.Fatal("expected stream source for u10")
+			}
+			s10.triggerEOF()
+
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+				return u.TrackID == golibrespot.NormalizeSpotifyId(u11) && u.Playing && u.QueueIncluded && u.Error == ""
+			})
+			if h.player.advanceInFlight.Load() {
+				t.Fatal("advanceInFlight remained set after subsequent auto-advance")
+			}
+		})
+	}
+}
+
+func TestRunUnplayableLastSlotOnPage0AdvancesToPage1WithoutFalseExhaustion(t *testing.T) {
+	u1, u2, u3 := makeTrackURI(1), makeTrackURI(2), makeTrackURI(3)
+
+	for _, tc := range []struct {
+		name       string
+		preDead    bool
+		viaAutoEnd bool
+	}{
+		{name: "media_restricted_on_last_slot_page_0", preDead: false, viaAutoEnd: false},
+		{name: "known_dead_on_last_slot_page_0", preDead: true, viaAutoEnd: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pageFetches atomic.Int32
+			sp := newTestSpclient(t, func(w http.ResponseWriter, r *http.Request) {
+				pageFetches.Add(1)
+				_ = json.NewEncoder(w).Encode(&connectpb.ContextPage{
+					PageUrl: "hm://page/1",
+					Tracks:  []*connectpb.ContextTrack{{Uri: u3, Uid: "u3"}},
+				})
+			})
+
+			tl, err := tracks.NewTrackListFromContext(context.Background(), noopLogger{}, sp, &connectpb.Context{
+				Uri: "spotify:playlist:dead-boundary",
+				Pages: []*connectpb.ContextPage{{
+					PageUrl:     "hm://page/0",
+					NextPageUrl: "hm://page/1",
+					Tracks: []*connectpb.ContextTrack{
+						{Uri: u1, Uid: "u1"},
+						{Uri: u2, Uid: "u2"},
+					},
+				}},
+			}, 0)
+			if err != nil {
+				t.Fatalf("new track list: %v", err)
+			}
+			if !tl.GoNext(context.Background()) {
+				t.Fatal("expected initial track u1")
+			}
+
+			h := newRunHarness(t, []string{u1})
+			h.player.state.player.Options.RepeatingContext = true
+			if tc.preDead {
+				h.player.rememberDeadTrack(u2)
+			}
+			posMs := int64(0)
+			if tc.viaAutoEnd {
+				posMs = 60_000
+			}
+			src1 := seedActiveControllablePrimary(t, h, tl, u1, 60_000, posMs)
+			h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+				if id.Uri() == u2 {
+					return nil, golibrespot.ErrMediaRestricted
+				}
+				s, _ := newControllableTestStream(t, id.Uri(), 60_000)
+				return s, nil
+			}
+			h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+			h.start(t)
+
+			if tc.viaAutoEnd {
+				src1.triggerEOF()
+			} else {
+				h.tuiCmdCh <- TUICommand{Kind: TUICommandSkipNext}
+			}
+
+			deadline := time.After(3 * time.Second)
+			for {
+				select {
+				case u := <-h.updates:
+					if u == nil {
+						continue
+					}
+					if u.TerminalError || strings.Contains(u.Error, "no playable tracks available") || u.Error != "" {
+						t.Fatalf("unexpected error while advancing across page boundary: %+v", u)
+					}
+					if u.TrackID == golibrespot.NormalizeSpotifyId(u3) && u.Playing && u.QueueIncluded {
+						if pageFetches.Load() != 1 {
+							t.Fatalf("page fetches = %d, want 1", pageFetches.Load())
+						}
+						if h.player.advanceInFlight.Load() {
+							t.Fatal("advanceInFlight remained set after advancing to page 1")
+						}
+						return
+					}
+				case <-deadline:
+					t.Fatal("timed out waiting for playback to advance across page 0 dead track to page 1")
+				}
+			}
+		})
+	}
 }
