@@ -1179,8 +1179,8 @@ func TestKittyOverlayResetStateNextLoadReturnsEmptyWhenNothingDisplayed(t *testi
 	m.transport.status.AlbumImageURL = "u2"
 
 	loading := m.kittyOverlay()
-	if loading != "" {
-		t.Fatalf("expected no overlay when reset and next url has no encoding and nothing was displayed, got %q", loading)
+	if !strings.Contains(loading, "a=d,d=I") || strings.Contains(loading, "a=T") {
+		t.Fatalf("expected only the pending image purge while the next cover loads, got %q", loading)
 	}
 }
 

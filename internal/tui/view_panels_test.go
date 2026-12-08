@@ -91,6 +91,7 @@ func TestPlaceholderArtMatchesCoverShell(t *testing.T) {
 
 func TestAlbumPanelShowsRateLimitHint(t *testing.T) {
 	m := testListModel()
+	m.browse.librarySettled = true
 	m.browse.playlistsErr = &spotify.RateLimitError{RetryAfter: 4 * time.Hour}
 	out := m.albumBrowserPanel(80, 20)
 	if !strings.Contains(out, "retry in about") {

@@ -161,6 +161,9 @@ func (m *model) refreshLikedSongsArt() {
 	}
 	img := generateLikedSongsImage(likedSongsArtSize, likedArtCorners(colors))
 	m.ui.imgs.refreshURL(likedSongsImageURL, img, likedSongsArtSize, likedSongsArtSize)
+	if m.ui.imgs.protocolForRender() == imageProtocolKitty {
+		m.ui.imgs.forceKittyRedraw()
+	}
 }
 
 func preloadLikedSongsArtCmd(m model) tea.Cmd {

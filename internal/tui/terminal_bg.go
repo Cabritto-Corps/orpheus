@@ -10,6 +10,12 @@ import (
 	"github.com/muesli/termenv"
 )
 
+type terminalBGState struct {
+	original    string
+	last        string
+	initialized bool
+}
+
 var (
 	terminalBGOriginal string
 	terminalBGLast     string
@@ -66,6 +72,43 @@ func terminalBGTarget(page color.Color, transparent bool, profile colorprofile.P
 	return spec
 }
 
+func (m *model) terminalBGSyncCmd() tea.Cmd {
+	state := &m.ui.terminalBG
+	if !state.initialized {
+		state.original = terminalBGOriginal
+		state.last = terminalBGLast
+		state.initialized = true
+	}
+	spec := terminalBGTargetForState(state, m.styles.colorPage, m.styles.transparentFrame(), m.styles.colorProfile)
+	if spec == "" {
+		return nil
+	}
+	return tea.Raw(fmt.Sprintf("\x1b]11;%s\x1b\\", spec))
+}
+
+func terminalBGTargetForState(state *terminalBGState, page color.Color, transparent bool, profile colorprofile.Profile) string {
+	if state.original == "" || profile <= colorprofile.Ascii {
+		return ""
+	}
+	if transparent {
+		if state.last == "" {
+			return ""
+		}
+		state.last = ""
+		return state.original
+	}
+	rgba, ok := page.(color.RGBA)
+	if !ok {
+		return ""
+	}
+	spec := rgbSpec8(rgba.R, rgba.G, rgba.B)
+	if spec == state.last {
+		return ""
+	}
+	state.last = spec
+	return spec
+}
+
 // ApplyTerminalBG sets the terminal's own background to the theme's page
 // color: the padding around the grid is painted with the terminal
 // background, so matching it makes the page fill read as whole-window.
@@ -91,15 +134,6 @@ func RestoreTerminalBG() {
 	fmt.Fprintf(os.Stdout, "\x1b]11;%s\x1b\\", terminalBGOriginal)
 	terminalBGLast = ""
 	terminalBGOriginal = ""
-}
-
-// TerminalBGSync re-syncs the terminal background with the page color
-// captured at theme-apply time; theme changes return it as a tea.Cmd so
-// the padding follows the live preview without reading theme state off
-// the event loop.
-func TerminalBGSync(page color.Color, transparent bool, profile colorprofile.Profile) tea.Msg {
-	ApplyTerminalBG(page, transparent, profile)
-	return nil
 }
 
 // rgbSpec converts 0..1 channel floats to the 16-bit rgb: spec form

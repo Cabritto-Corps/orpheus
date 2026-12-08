@@ -11,10 +11,19 @@ import (
 // Mirror live modal state onto the overlay slot: cmd closures check it at
 // delivery time, dropping emissions stale since a modal opened.
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	previousModal := m.modalKind()
+	previousTab := m.ui.activeTab
+	previousWidth, previousHeight := m.ui.width, m.ui.height
+	previousStartupHold := m.startupPending()
 	nm, cmd := m.update(msg)
 	if mm, ok := nm.(model); ok {
 		if mm.ui.imgs != nil {
 			mm.ui.imgs.setOverlaySuppressed(mm.modalKind() != modalNone)
+			if previousModal != mm.modalKind() || previousTab != mm.ui.activeTab ||
+				previousWidth != mm.ui.width || previousHeight != mm.ui.height ||
+				previousStartupHold != mm.startupPending() {
+				cmd = tea.Batch(cmd, mm.kittyOverlayCmd())
+			}
 		}
 	}
 	return nm, cmd
@@ -27,7 +36,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.ColorProfileMsg:
 		// Construction seeds this too, so tests and the runtime agree.
 		m.styles.colorProfile = msg.Profile
-		return m, nil
+		return m, m.kittyOverlayCmd()
 	case tickMsg:
 		return m.handleTickMsg()
 	case playbackStateMsg:
@@ -39,7 +48,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ui.authLoginOpen = msg.url != ""
 		m.ui.authLoginNotice = ""
 		m.ui.authLoginPlayback = true
-		return m, nil
+		return m, m.kittyOverlayCmd()
 	case clientIDSavedMsg:
 		m.ui.clientIDSaving = false
 		if msg.err != nil {
@@ -47,6 +56,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.ui.clientIDComplete = true
+		m.ui.clientIDEditing = false
 		m.ui.config.SpotifyClientID = strings.TrimSpace(m.ui.clientIDInput)
 		m.ui.clientIDNotice = "Client ID saved. Continuing to Spotify sign-in…"
 		if m.ui.authLoginOnly {
@@ -91,9 +101,12 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case clientIDPasteMsg:
+		if !m.ui.clientIDSetupOpen || !m.ui.clientIDEditing {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.ui.clientIDNotice = "Clipboard access unavailable. Use your terminal's paste command instead."
-		} else if m.ui.clientIDEditing {
+		} else {
 			m.ui.clientIDInput += cleanClientIDPaste(msg.text)
 			m.ui.clientIDNotice = ""
 		}
@@ -117,6 +130,8 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case playlistsMsg:
 		return m.handlePlaylistsMsg(msg)
+	case revealGraceMsg, queueMetaRevealMsg:
+		return m, m.kittyOverlayCmd()
 	case recentsLibraryMsg:
 		return m.handleRecentsLibraryMsg(msg)
 	case navDebounceMsg:
@@ -155,12 +170,26 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.ui.clientIDSetupOpen && m.ui.clientIDEditing {
 			m.ui.clientIDInput += cleanClientIDPaste(msg.Content)
 			m.ui.clientIDNotice = ""
+			return m, nil
+		}
+		if m.modalKind() != modalNone {
+			return m, nil
 		}
 		if m.ui.activeTab == tabSearch && m.browse.search.input.Focused() {
-			previous := m.browse.search.input.Value()
-			m.browse.search.input, _ = m.browse.search.input.Update(msg)
+			previous := strings.TrimSpace(m.browse.search.input.Value())
+			var cmd tea.Cmd
+			m.browse.search.input, cmd = m.browse.search.input.Update(msg)
 			if query := strings.TrimSpace(m.browse.search.input.Value()); query != previous {
-				return m.setSearchQuery(query)
+				next, searchCmd := m.setSearchQuery(query)
+				return next, tea.Batch(cmd, searchCmd)
+			}
+			return m, cmd
+		}
+		for _, l := range m.filterableLists() {
+			if l.FilterState() == list.Filtering {
+				var cmd tea.Cmd
+				*l, cmd = l.Update(msg)
+				return m, cmd
 			}
 		}
 		return m, nil
@@ -202,6 +231,7 @@ func (m model) handlePlayerBackendMsg(msg playerBackendMsg) (tea.Model, tea.Cmd)
 		m.transport.revealGraceEnd = time.Now().Add(firstStateGrace)
 		return m, tea.Batch(
 			m.loadPlaylistsCmd(),
+			m.kittyOverlayCmd(),
 			tea.Tick(firstStateGrace, func(time.Time) tea.Msg { return revealGraceMsg{} }),
 		)
 	}

@@ -21,19 +21,25 @@ func (m model) handleWindowSizeMsg(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.ui.imgs.invalidateCovers()
 
 	layout := m.bodyLayout()
-	listInnerW := layout.rightW - 1
+	listInnerW := m.ui.width - 1
 	listInnerH := layout.bodyH - 4
+	searchListH := listInnerH - 2
+	if layout.split {
+		listInnerW = layout.rightW - 1
+	}
+	if layout.compact {
+		listInnerH = layout.bodyH
+		searchListH = layout.bodyH - 1
+	}
+	listInnerW = max(0, listInnerW)
+	listInnerH = max(0, listInnerH)
+	searchListH = max(0, searchListH)
 
 	m.browse.playlistList.SetSize(listInnerW, listInnerH)
 	m.browse.albumList.SetSize(listInnerW, listInnerH)
 	m.browse.recentsList.SetSize(listInnerW, listInnerH)
-	m.browse.search.list.SetSize(listInnerW, listInnerH-2)
+	m.browse.search.list.SetSize(listInnerW, searchListH)
 	m.browse.search.input.SetWidth(max(10, listInnerW-18))
-	if m.ui.width < 64 {
-		m.browse.recentsList.SetSize(max(1, m.ui.width-1), max(1, listInnerH))
-		m.browse.search.list.SetSize(max(1, m.ui.width-1), max(1, listInnerH-2))
-		m.browse.search.input.SetWidth(max(1, m.ui.width-18))
-	}
 	m.normalizeLibraryPagination()
 
 	if m.ui.helpOpen {
@@ -503,9 +509,9 @@ func (m model) handleTrackPopupItemsMsg(msg trackPopupItemsMsg) (tea.Model, tea.
 func (m *model) retruncateTrackPopupTitles() {
 	maxTitleW := max(m.ui.trackPopupWidth-6, 10)
 	items := make([]list.Item, 0, len(m.ui.trackPopupItems))
-	for _, qi := range m.ui.trackPopupItems {
+	for i, qi := range m.ui.trackPopupItems {
 		qi.Name = truncate(qi.Name, maxTitleW)
-		items = append(items, trackItem{item: qi})
+		items = append(items, trackItem{item: qi, occurrence: i, hasOccurrence: true})
 	}
 	m.ui.trackPopupList.SetItems(items)
 	// The first SetItems leaves TotalPages at 0, so re-run SetSize; otherwise the modal clamp cuts the dots.
