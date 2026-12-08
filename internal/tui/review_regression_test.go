@@ -368,11 +368,15 @@ func TestRecentsFilterKeepsIdentityAcrossPlaybackPush(t *testing.T) {
 
 func TestMultilinePlaybackErrorsKeepReservedFooter(t *testing.T) {
 	err := errors.Join(errors.New("first diagnosis\nsecond\tdiagnosis"), errors.New("joined cause\nmore detail"))
-	for _, size := range [][2]int{{40, 12}, {64, 17}, {80, 24}} {
+	for _, size := range [][2]int{{40, 12}, {64, 17}, {80, 24}, {100, 24}} {
 		m := guardModel(t, frameVariant{width: size[0], height: size[1], tab: tabPlayer, playing: true})
 		m.transport.playbackErr = err
-		if strings.Contains(m.playbackErrorLine(), "\n") {
-			t.Fatalf("%dx%d playback error retained a line break: %q", size[0], size[1], m.playbackErrorLine())
+		strip := m.errorStripView()
+		if strings.Contains(strip, "\n") {
+			t.Fatalf("%dx%d playback error retained a line break: %q", size[0], size[1], strip)
+		}
+		if got := lipgloss.Width(strip); got > size[0] {
+			t.Fatalf("%dx%d error strip width %d exceeds pane", size[0], size[1], got)
 		}
 		frame := strings.Split(m.View().Content, "\n")
 		if len(frame) > size[1]-1 {
@@ -384,11 +388,11 @@ func TestMultilinePlaybackErrorsKeepReservedFooter(t *testing.T) {
 		if !strings.Contains(lastRow, footer) {
 			t.Errorf("%dx%d reserved footer row %q is missing from final row %q", size[0], size[1], footer, lastRow)
 		}
-		line := ansi.Strip(m.playbackErrorLine())
+		line := ansi.Strip(strip)
 		if !strings.Contains(line, "first diagnosis second diagnosis") {
 			t.Errorf("%dx%d error normalization dropped diagnostic text: %q", size[0], size[1], line)
 		}
-		if size[0] == 80 && !strings.Contains(line, "joined cause more detail") {
+		if size[0] >= 80 && !strings.Contains(line, "joined cause more detail") {
 			t.Errorf("%dx%d error normalization dropped the joined cause: %q", size[0], size[1], line)
 		}
 	}

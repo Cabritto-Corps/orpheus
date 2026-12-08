@@ -9,6 +9,8 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
+	spotifyapi "github.com/zmb3/spotify/v2"
 
 	"orpheus/internal/spotify"
 )
@@ -79,13 +81,44 @@ func TestErrorStripFormatsRateLimitsAndDiagnoses(t *testing.T) {
 	if !strings.Contains(long, "retry in about") || strings.Contains(long, " retry ·") {
 		t.Fatalf("long rate limit strip = %q", long)
 	}
-	diagnosed := formatErrorStrip(errors.New("Spotify forbidden request"), true, m)
+	diagnosed := formatErrorStrip(spotifyapi.Error{Status: 403, Message: "forbidden"}, true, m)
 	if !strings.Contains(diagnosed, "Spotify denied this request") || !strings.Contains(diagnosed, "orpheus auth login") {
-		t.Fatalf("diagnosed error strip = %q", diagnosed)
+		t.Fatalf("diagnosed 403 error strip = %q", diagnosed)
 	}
 	m.ui.keys.Refresh = key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "refresh"))
 	if got := formatErrorStrip(errors.New("local issue"), true, m); !strings.Contains(got, "z retry") {
 		t.Fatalf("error strip ignored rebound retry key: %q", got)
+	}
+	m.ui.width = 40
+	if narrow := formatErrorStrip(errors.New("local issue"), true, m); strings.Contains(narrow, "retry") || strings.Contains(narrow, "dismiss") {
+		t.Fatalf("narrow error strip kept action hints: %q", narrow)
+	}
+}
+
+func TestErrorStripDimsActionHintsAndCoversQueueFailure(t *testing.T) {
+	m := guardModel(t, frameVariant{width: 120, height: 24, tab: tabPlaylists})
+	m.styles = buildThemeStyles(themePresetState("default"))
+	m.styles.colorProfile = colorprofile.TrueColor
+	m.browse.playlistsErr = spotifyapi.Error{Status: 403, Message: "forbidden"}
+	strip := m.errorStripView()
+	wantHint := " · " + m.ui.keys.Refresh.Help().Key + " retry · " + m.ui.keys.CloseModal.Help().Key + " dismiss"
+	if !strings.Contains(strip, m.styles.styleDimmed.Render(wantHint)) {
+		t.Fatalf("error strip did not dim action hints: %q", strip)
+	}
+
+	player := guardModel(t, frameVariant{width: 80, height: 24, tab: tabPlayer, hasQueue: true})
+	player.transport.queue = []spotify.QueueItem{
+		{ID: "playing", Name: "Playing", Queued: true},
+		{ID: "queued", Name: "Queued", Queued: true},
+		{ID: "context", Name: "Context", Queued: false},
+	}
+	player.transport.queueCursor = 1
+	player.handleQueueKey(pressKey(']', "]", 0))
+	if player.transport.playbackErr == nil {
+		t.Fatal("invalid queue reorder did not populate playbackErr")
+	}
+	if banner := player.activeErrorBanner(); banner.allowRetry || !strings.Contains(player.View().Content, "can't move across queue and context rows") {
+		t.Fatalf("queue failure banner = %#v", banner)
 	}
 }
 

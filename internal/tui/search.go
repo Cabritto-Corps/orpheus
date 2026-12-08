@@ -59,9 +59,6 @@ func (m model) handleSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case keyMatches(msg, k.Filter):
 		return m, s.input.Focus()
-	case keyMatches(msg, k.CloseModal):
-		s.input.Blur()
-		return m, nil
 	case keyMatches(msg, k.Refresh):
 		if s.query != "" {
 			s.requestID++

@@ -25,14 +25,12 @@ func (r artRect) empty() bool {
 	return r.cols <= 0 || r.rows <= 0
 }
 
-// coverArt derives the art rectangle from a laid-out cover cell: the cover
-// always starts two lines below the body (panel label + divider) at the
-// panel's first column, and a framed cover insets one cell inside the
-// border ring on every side.
+// coverArt derives the art rectangle from a laid-out cover cell. A framed
+// cover insets one cell inside the border ring on every side.
 func (m model) coverArt(cellCols, cellRows int) artRect {
 	cols, rows := cellCols, cellRows
 	framed := m.styles.coverFrameFits(cols, rows)
-	row, col := m.bodyLayout().bodyStartRow1Based+2, 1
+	row, col := m.bodyLayout().bodyStartRow1Based, 1
 	if framed {
 		cols, rows = cols-2, rows-2
 		row, col = row+1, col+1

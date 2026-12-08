@@ -10,14 +10,16 @@ import (
 	"orpheus/internal/spotify"
 )
 
+var errAlbumsForbidden = errors.New("saved albums unavailable — run 'orpheus auth login'")
+
 type activeError struct {
 	err        error
 	allowRetry bool
 }
 
-func (m model) activeErrorBanner() activeError {
+func (m *model) activeErrorBanner() activeError {
 	if m.transport.playbackErr != nil {
-		return activeError{err: m.transport.playbackErr, allowRetry: !m.transport.playbackErrTerminal}
+		return activeError{err: m.transport.playbackErr}
 	}
 	switch m.ui.activeTab {
 	case tabPlaylists:
@@ -27,7 +29,7 @@ func (m model) activeErrorBanner() activeError {
 			return activeError{err: m.browse.playlistsErr, allowRetry: true}
 		}
 		if m.browse.albumsForbidden {
-			return activeError{err: errors.New("saved albums unavailable — run 'orpheus auth login'"), allowRetry: false}
+			return activeError{err: errAlbumsForbidden}
 		}
 	case tabRecents:
 		if !m.browse.recentsLoading {
@@ -39,39 +41,50 @@ func (m model) activeErrorBanner() activeError {
 	return activeError{}
 }
 
-func (m model) hasActiveErrorStrip() bool {
+func (m *model) hasActiveErrorStrip() bool {
 	return m.activeErrorBanner().err != nil
 }
 
 func formatErrorStrip(err error, allowRetry bool, m model) string {
-	if err == nil {
-		return ""
+	errPart, hintPart := formatErrorParts(err, allowRetry, m)
+	return errPart + hintPart
+}
+
+func formatErrorParts(err error, allowRetry bool, m model) (errPart, hintPart string) {
+	if err == nil || m.ui.width <= 0 {
+		return "", ""
 	}
-	message := ""
 	if hint, ok := spotify.RateLimitHint(err); ok {
 		if wait, hasWait := spotify.RateLimitRetryAfter(err); hasWait && wait < time.Minute {
-			message = "! rate limited — " + hint
+			errPart = "! rate limited — " + hint
 		} else {
-			message = "! " + hint
+			errPart = "! " + hint
 			allowRetry = false
 		}
 	} else {
 		diagnosis := spotify.DiagnoseError(err)
 		if cause := shortDiagnosis(diagnosis.Category); cause != "" && diagnosis.NextStep != "" {
-			message = "! " + cause + " — " + diagnosis.NextStep
+			errPart = "! " + cause + " — " + diagnosis.NextStep
 		} else {
-			message = "! " + strings.Join(strings.Fields(err.Error()), " ")
+			errPart = "! " + strings.Join(strings.Fields(err.Error()), " ")
 		}
 	}
 	if m.ui.width >= 48 {
 		dismiss := " · " + m.ui.keys.CloseModal.Help().Key + " dismiss"
 		if allowRetry {
-			message += " · " + m.ui.keys.Refresh.Help().Key + " retry" + dismiss
+			hintPart = " · " + m.ui.keys.Refresh.Help().Key + " retry" + dismiss
 		} else {
-			message += dismiss
+			hintPart = dismiss
 		}
 	}
-	return fitCell(message, m.ui.width)
+	errW := lipgloss.Width(errPart)
+	if errW >= m.ui.width || hintPart == "" {
+		return fitCell(errPart, m.ui.width), ""
+	}
+	if errW+lipgloss.Width(hintPart) <= m.ui.width {
+		return errPart, hintPart
+	}
+	return errPart, fitCell(hintPart, m.ui.width-errW)
 }
 
 func shortDiagnosis(category string) string {
@@ -139,6 +152,10 @@ func (m model) errorStripView() string {
 	if active.err == nil {
 		return ""
 	}
-	text := formatErrorStrip(active.err, active.allowRetry, m)
-	return lipgloss.NewStyle().Width(m.ui.width).MaxWidth(m.ui.width).Render(m.styles.styleError.Render(text))
+	errPart, hintPart := formatErrorParts(active.err, active.allowRetry, m)
+	line := m.styles.styleError.Render(errPart)
+	if hintPart != "" {
+		line += m.styles.styleDimmed.Render(hintPart)
+	}
+	return lipgloss.NewStyle().Width(m.ui.width).MaxWidth(m.ui.width).Render(line)
 }

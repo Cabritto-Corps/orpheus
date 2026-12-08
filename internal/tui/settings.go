@@ -137,7 +137,6 @@ type settingsRow struct {
 	value    func(m model) string
 	activate func(m model) (tea.Model, tea.Cmd)
 	adjust   func(m model, step int) (tea.Model, tea.Cmd)
-	notice   func(s *settingsModel) string
 }
 
 var settingsRootRows = []settingsRow{
@@ -198,12 +197,6 @@ var settingsRootRows = []settingsRow{
 			m.saveAppSettings()
 			return m, nil
 		},
-		notice: func(s *settingsModel) string {
-			if s.restartRequiredCrossfade {
-				return "crossfade applies on restart"
-			}
-			return ""
-		},
 	},
 	{
 		label: "Audio cache",
@@ -232,12 +225,6 @@ var settingsRootRows = []settingsRow{
 			s.restartRequiredCache = true
 			m.saveAppSettings()
 			return m, nil
-		},
-		notice: func(s *settingsModel) string {
-			if s.restartRequiredCache {
-				return "cache applies on restart"
-			}
-			return ""
 		},
 	},
 	{
@@ -669,12 +656,17 @@ func (m model) settingsModalView() string {
 		if len(warnings) > 0 {
 			warningRows = 1
 		}
+		restartNotice := restartNotice(s)
+		restartRows := 0
+		if restartNotice != "" {
+			restartRows = 1
+		}
 		saveErrRows := 0
 		if s.saveErr != "" {
 			saveErrRows = 1
 		}
 		hintRows := min(1, bodyRows)
-		rowBudget := max(0, bodyRows-hintRows-warningRows-saveErrRows)
+		rowBudget := max(0, bodyRows-hintRows-warningRows-saveErrRows-restartRows)
 		window, start := scrollRows(settingsRootRows, s.cursor, rowBudget)
 		rows := make([]string, 0, len(window))
 		for offset, row := range window {
@@ -692,6 +684,9 @@ func (m model) settingsModalView() string {
 		}
 		if s.saveErr != "" {
 			body.WriteString("\n" + m.styles.styleError.Render("⚠ "+truncate(s.saveErr, modalW-modalContentInset-2)))
+		}
+		if restartNotice != "" {
+			body.WriteString("\n" + m.styles.styleModalHint.Render(truncate(restartNotice, modalW-modalContentInset-2)))
 		}
 		if len(warnings) > 0 {
 			warning := "⚠ " + warnings[0]
@@ -724,9 +719,6 @@ func settingsCrossfadeLabel(s *settingsModel) string {
 	if s.crossfadeEnabled {
 		label = "on, " + strconv.FormatFloat(s.crossfadeSeconds, 'f', -1, 64)
 	}
-	if s.restartRequiredCrossfade {
-		label += "  (restart)"
-	}
 	return label
 }
 
@@ -735,10 +727,20 @@ func settingsCacheLabel(s *settingsModel) string {
 	if s.cacheEnabled {
 		label = "on, " + strconv.FormatInt(s.cacheSizeMB, 10) + "MB"
 	}
-	if s.restartRequiredCache {
-		label += "  (restart)"
-	}
 	return label
+}
+
+func restartNotice(s settingsModel) string {
+	switch {
+	case s.restartRequiredCrossfade && s.restartRequiredCache:
+		return "Changes apply after restart"
+	case s.restartRequiredCrossfade:
+		return "Crossfade applies after restart"
+	case s.restartRequiredCache:
+		return "Audio cache applies after restart"
+	default:
+		return ""
+	}
 }
 
 func (m model) primaryKeyLabel(action string) string {

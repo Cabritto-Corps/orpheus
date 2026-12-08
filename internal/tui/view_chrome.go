@@ -27,11 +27,10 @@ func (m model) headerView() string {
 		device := m.icon(iconDevice, iconDeviceNF) + " " + m.deviceName
 		rightL1 = m.styles.styleHeaderStatus.Render(truncate(device, max(1, w-lipgloss.Width(statusStr)-2)))
 	} else if m.transport.status != nil {
-		playIcon, pauseIcon := m.playPauseGlyphs()
 		if m.transport.status.Playing {
-			statusStr = m.styles.styleHeaderPlaying.Render("[" + playIcon + " Playing]")
+			statusStr = m.styles.styleHeaderPlaying.Render("Playing")
 		} else {
-			statusStr = m.styles.styleHeaderPaused.Render("[" + pauseIcon + " Paused]")
+			statusStr = m.styles.styleHeaderPaused.Render("Paused")
 		}
 
 		volBar := m.headerVolumeBar(m.transport.status.Volume)
@@ -100,8 +99,7 @@ func (m model) headerView() string {
 		}
 	}
 
-	sep := m.styles.sectionDivider(w)
-	return line1 + "\n" + line2 + "\n" + sep
+	return line1 + "\n" + line2
 }
 
 func layoutThreeZone(w int, left, center, right string) string {
@@ -210,15 +208,11 @@ func (m model) playerBarView() string {
 		stateIcon = m.styles.styleHeaderPlaying.Render(playIcon)
 	}
 	if layout.compact {
-		state := "paused"
-		if playing {
-			state = "playing"
-		}
 		timeLabel := "--:--"
 		if durationMS > 0 {
 			timeLabel = fmtDuration(elapsedMS) + "/" + fmtDuration(durationMS)
 		}
-		return fitCell(stateIcon+" "+state+"  "+timeLabel, barW)
+		return fitCell(stateIcon+" "+timeLabel, barW)
 	}
 
 	if durationMS > 0 && elapsedMS > durationMS {
