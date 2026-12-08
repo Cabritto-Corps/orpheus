@@ -349,7 +349,8 @@ func forEachRaw(cmd tea.Cmd, visit func(msg tea.RawMsg)) {
 	if cmd == nil {
 		return
 	}
-	switch msg := cmd().(type) {
+	msg := cmd()
+	switch msg := msg.(type) {
 	case tea.RawMsg:
 		visit(msg)
 	case tea.BatchMsg:
@@ -357,6 +358,10 @@ func forEachRaw(cmd tea.Cmd, visit func(msg tea.RawMsg)) {
 			if sub != nil {
 				forEachRaw(sub, visit)
 			}
+		}
+	default:
+		if raw, ok := terminalDeliveryFilter(nil, msg).(tea.RawMsg); ok {
+			visit(raw)
 		}
 	}
 }

@@ -22,7 +22,7 @@ func rawOutput(t *testing.T, cmd tea.Cmd) string {
 	if cmd == nil {
 		return ""
 	}
-	msg := cmd()
+	msg := terminalDeliveryFilter(nil, cmd())
 	raw, ok := msg.(tea.RawMsg)
 	if !ok {
 		if msg == nil {
@@ -31,6 +31,13 @@ func rawOutput(t *testing.T, cmd tea.Cmd) string {
 		t.Fatalf("command returned %T, want tea.RawMsg", msg)
 	}
 	return fmt.Sprint(raw.Msg)
+}
+
+func runTerminalCommand(cmd tea.Cmd) tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	return terminalDeliveryFilter(nil, cmd())
 }
 
 func kittyModelForDelivery(t *testing.T) model {
@@ -121,6 +128,119 @@ func TestKittyProtocolSwitchPurgesOnlyRenderedImage(t *testing.T) {
 	if got := rawOutput(t, purge); got != "" {
 		t.Fatalf("pending purge was delivered more than once: %q", got)
 	}
+}
+
+func TestKittyPurgeSurvivesEmptyFramesUntilFiltered(t *testing.T) {
+	t.Setenv("TMUX", "")
+	m := kittyModelForDelivery(t)
+	first := rawOutput(t, m.kittyOverlayCmd())
+	oldID := transmitIDOf(t, first)
+	m.ui.imgs.setProtocol(imageProtocolNone)
+	off := m.kittyOverlayCmd()
+	second := m.kittyOverlayCmd()
+	third := m.kittyOverlayCmd()
+	if off == nil || second == nil || third == nil {
+		t.Fatal("pending rendered-image purge was not carried through empty overlay updates")
+	}
+	out := rawOutput(t, off)
+	if strings.Count(out, "a=d,d=I,i="+oldID) != 1 {
+		t.Fatalf("pending image %s purge was not emitted exactly once after empty frames: %q", oldID, out)
+	}
+	if got := rawOutput(t, second) + rawOutput(t, third); strings.Contains(got, "a=d,d=I,i="+oldID) {
+		t.Fatalf("purge for image %s was emitted more than once: %q", oldID, got)
+	}
+}
+
+func TestKittyPurgeSurvivesProtocolRoundTripBeforeFilter(t *testing.T) {
+	t.Setenv("TMUX", "")
+	m := kittyModelForDelivery(t)
+	first := rawOutput(t, m.kittyOverlayCmd())
+	oldID := transmitIDOf(t, first)
+	m.ui.imgs.setProtocol(imageProtocolNone)
+	stale := m.kittyOverlayCmd()
+	m.ui.imgs.setProtocol(imageProtocolKitty)
+	m.transport.status.TrackID = "track-b"
+	m.transport.status.AlbumImageURL = "cover-b"
+	m.ui.imgs.encoded["cover-b"] = "QkJC"
+	replacement := m.kittyOverlayCmd()
+	out := rawOutput(t, stale)
+	newID := fmt.Sprint(m.ui.imgs.overlay.shownID)
+	if !strings.Contains(out, "a=T") || !strings.Contains(out, "i="+newID) {
+		t.Fatalf("protocol round trip did not place the current cover: %q", out)
+	}
+	if strings.Count(out, "a=d,d=I,i="+oldID) != 1 {
+		t.Fatalf("protocol round trip did not purge rendered image %s exactly once: %q", oldID, out)
+	}
+	if got := rawOutput(t, replacement); got != "" {
+		t.Fatalf("replacement wake repeated the emitted purge or placement: %q", got)
+	}
+	if pending := m.ui.imgs.pendingKittyPurge(); pending != 0 {
+		t.Fatalf("protocol round trip left image %d orphaned for a later purge", pending)
+	}
+	if got := fmt.Sprint(m.ui.imgs.overlay.renderedID); got != newID {
+		t.Fatalf("renderer tracks image %s after placement, want %s", got, newID)
+	}
+}
+
+func TestTerminalDeliveryUsesLatestQueuedStateAfterWakeEvaluation(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Run("theme", func(t *testing.T) {
+		withTerminalBGState(t, "rgb:0000/0000/0000", "")
+		m := NewLoaderModel()
+		m.styles.colorProfile = colorprofile.TrueColor
+		m.styles.colorPage = lipgloss.Color("#101216")
+		older := m.terminalBGSyncCmd()()
+		m.styles.colorPage = lipgloss.Color("#222426")
+		newer := m.terminalBGSyncCmd()
+		out := rawFromWake(t, older)
+		if !strings.Contains(out, "rgb:2222/2424/2626") || strings.Contains(out, "rgb:1010/1212/1616") {
+			t.Fatalf("evaluated old OSC 11 wake did not settle to the latest theme: %q", out)
+		}
+		if got := rawOutput(t, newer); got != "" {
+			t.Fatalf("newer OSC 11 wake repeated delivery: %q", got)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		apply func(*model)
+	}{
+		{name: "floor", apply: func(m *model) {
+			m.ui.width, m.ui.height = 30, 10
+			m.kittyOverlayCmd()
+		}},
+		{name: "modal", apply: func(m *model) {
+			m.ui.helpOpen = true
+			m.ui.imgs.setOverlaySuppressed(true)
+			m.kittyOverlayCmd()
+		}},
+		{name: "protocol", apply: func(m *model) {
+			m.ui.imgs.setProtocol(imageProtocolNone)
+			m.kittyOverlayCmd()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := kittyModelForDelivery(t)
+			olderWake := m.kittyOverlayCmd()()
+			tc.apply(&m)
+			out := rawFromWake(t, olderWake)
+			if strings.Contains(out, "a=T") || strings.Contains(out, "a=p") {
+				t.Fatalf("already-evaluated Kitty wake ignored the latest %s state: %q", tc.name, out)
+			}
+		})
+	}
+}
+
+func rawFromWake(t *testing.T, wake tea.Msg) string {
+	t.Helper()
+	msg := terminalDeliveryFilter(nil, wake)
+	if msg == nil {
+		return ""
+	}
+	raw, ok := msg.(tea.RawMsg)
+	if !ok {
+		t.Fatalf("terminal wake settled to %T, want tea.RawMsg or nil", msg)
+	}
+	return fmt.Sprint(raw.Msg)
 }
 
 func TestTerminalBGCommandsDeliverLatestThemeOnce(t *testing.T) {

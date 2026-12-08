@@ -88,18 +88,12 @@ func (m *model) terminalBGSyncCmd() tea.Cmd {
 		if spec == "" {
 			return nil
 		}
-		return tea.Raw(fmt.Sprintf("\x1b]11;%s\x1b\\", spec))
+		return func() tea.Msg { return terminalBGWakeMsg{spec: spec} }
 	}
 	if !imgs.queueTerminalBG(spec) {
 		return nil
 	}
-	return func() tea.Msg {
-		latest, ok := imgs.deliverLatestTerminalBG()
-		if !ok {
-			return nil
-		}
-		return tea.Raw(fmt.Sprintf("\x1b]11;%s\x1b\\", latest))()
-	}
+	return func() tea.Msg { return terminalBGWakeMsg{imgs: imgs} }
 }
 
 func terminalBGTargetForState(state *terminalBGState, page color.Color, transparent bool, profile colorprofile.Profile) (string, bool) {

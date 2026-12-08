@@ -55,7 +55,7 @@ type overlayIntent struct {
 type overlayState struct {
 	shown   overlayIntent
 	shownID uint64
-	// renderedID is the last image ID emitted by the command path. shownID
+	// renderedID is the last image ID settled for RawMsg delivery. shownID
 	// may describe a newer queued intent that has not reached the renderer.
 	renderedID        uint64
 	visible           bool
@@ -79,8 +79,8 @@ type overlayState struct {
 	// unchanged — the only reason an unchanged frame emits.
 	pendingRestore bool
 	// suppressOverlay drops content emissions at delivery: a modal opened
-	// after the emission was built. Checked by the cmd closure when it
-	// executes (build-time checks are stale); pure deletes bypass it.
+	// after the emission was built. Checked by the event-loop delivery
+	// filter; pure deletes bypass it.
 	suppressOverlay bool
 }
 
@@ -121,15 +121,11 @@ func (c *imgCache) queueOverlayFrame(frame kittyOverlayFrame) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if frame.preservePending {
-		return false
+		return c.overlay.purgeID != 0
 	}
 	c.overlay.frameRevision++
 	c.overlay.latestFrame = frame
-	if frame.bytes == "" {
-		c.overlay.deliveredRevision = c.overlay.frameRevision
-		return false
-	}
-	return true
+	return frame.bytes != "" || c.overlay.purgeID != 0
 }
 
 func (c *imgCache) deliverLatestOverlayFrame() (kittyOverlayFrame, bool) {
@@ -197,8 +193,8 @@ func (c *imgCache) takePendingOverlayRestore() bool {
 }
 
 // overlaySuppressed reports whether content emissions must be dropped at
-// delivery: a modal opened after they were built. Checked by overlay
-// cmd closures at execution time, never at build time.
+// delivery: a modal opened after they were built. The event-loop filter
+// checks it, never the frame builder.
 func (c *imgCache) overlaySuppressed() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -206,23 +202,29 @@ func (c *imgCache) overlaySuppressed() bool {
 }
 
 // setOverlaySuppressed mirrors the live modal state onto the slot. The
-// Update wrapper calls it after every Update; cmd closures built by
-// earlier Updates observe it at delivery.
+// Update wrapper calls it after every Update; a later wakeup observes it
+// when the event-loop filter settles the latest frame.
 func (c *imgCache) setOverlaySuppressed(suppressed bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.overlay.suppressOverlay = suppressed
 }
 
-// takePendingKittyPurge pops the stored image a protocol reset stranded
-// in the terminal. It reports exactly once per reset; the caller purges
-// data and placements with it (d=I).
-func (c *imgCache) takePendingKittyPurge() uint64 {
+func (c *imgCache) pendingKittyPurge() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.overlay.purgeID
+}
+
+func (c *imgCache) clearPendingKittyPurge(id uint64) {
+	if id == 0 {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	id := c.overlay.purgeID
-	c.overlay.purgeID = 0
-	return id
+	if c.overlay.purgeID == id {
+		c.overlay.purgeID = 0
+	}
 }
 
 // frameOverlayPlacement re-places the shown image with a fresh placement ID.

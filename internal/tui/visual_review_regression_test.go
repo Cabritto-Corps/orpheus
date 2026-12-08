@@ -84,7 +84,7 @@ func TestPlaybackErrorLayoutResizesListsAndKitty(t *testing.T) {
 			if cmd == nil {
 				t.Fatal("80x24 layout change did not emit a Kitty command")
 			}
-			raw, ok := cmd().(tea.RawMsg)
+			raw, ok := runTerminalCommand(cmd).(tea.RawMsg)
 			if !ok || !strings.Contains(fmt.Sprint(raw.Msg), "a=T") {
 				t.Errorf("80x24 layout change did not emit resized Kitty content: %T %v", raw, raw)
 			}

@@ -208,7 +208,7 @@ func TestEmissionImmediateOnImageLoaded(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("no overlay cmd on loaded current cover")
 	}
-	msg := cmd()
+	msg := runTerminalCommand(cmd)
 	if msg == nil {
 		t.Fatal("overlay emission deferred to a later cycle")
 	}

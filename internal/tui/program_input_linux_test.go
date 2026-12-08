@@ -116,6 +116,7 @@ func startProgramTestWithIntercept(t *testing.T, state model, width, height int,
 	state.ui.width, state.ui.height = width, height
 	model := &programTestModel{state: state, intercept: intercept}
 	program := tea.NewProgram(model,
+		tea.WithFilter(terminalDeliveryFilter),
 		tea.WithInput(slave),
 		tea.WithOutput(slave),
 		tea.WithColorProfile(colorprofile.TrueColor),
@@ -325,42 +326,99 @@ func TestProgramSerializesLatestOSC11AfterReversedDelivery(t *testing.T) {
 	m.styles.colorProfile = colorprofile.TrueColor
 	m.styles.colorPage = lipgloss.Color("#101216")
 	m.ui.terminalBG = terminalBGState{}
-	older := m.terminalBGSyncCmd()
+	older := m.terminalBGSyncCmd()()
+	newerWake := make(chan tea.Msg, 1)
 	intercept := func(programModel *programTestModel, msg tea.Msg) (tea.Cmd, bool) {
 		if _, ok := msg.(reverseOSC11DeliveryMsg); !ok {
 			return nil, false
 		}
 		programModel.state.styles.colorPage = lipgloss.Color("#222426")
 		newer := programModel.state.terminalBGSyncCmd()
-		gate := make(chan struct{})
-		return tea.Batch(
-			func() tea.Msg {
-				<-gate
-				return older()
-			},
-			func() tea.Msg {
-				defer close(gate)
-				return newer()
-			},
-		), true
+		newerWake <- newer()
+		return tea.Raw("ORPHEUS_STATE_READY"), true
 	}
 	p := startProgramTestWithIntercept(t, m, 80, 24, "Ghostty", intercept)
 	p.waitOutput(t, "\x1b[?2026$p")
 	p.program.Send(reverseOSC11DeliveryMsg{})
+	p.waitOutput(t, "ORPHEUS_STATE_READY")
+	newer := <-newerWake
+	beforeDelivery := len(p.output.String())
+	p.program.Send(newer)
+	p.program.Send(older)
+	const barrier = "ORPHEUS_OSC11_WIRE_BARRIER"
+	p.program.Send(tea.Raw(barrier)())
+	p.waitOutput(t, barrier)
 	const current = "\x1b]11;rgb:2222/2424/2626"
-	p.waitOutput(t, current)
-	p.waitOutput(t, "\x1b[?2026l")
 	output := p.output.String()
-	if strings.Contains(output, "\x1b]11;rgb:1010/1212/1616") {
-		t.Fatalf("superseded OSC 11 theme reached the PTY: %q", output)
+	delivery := output[beforeDelivery:]
+	if !strings.Contains(delivery, current) {
+		t.Fatalf("latest OSC 11 target did not reach the PTY after both wakes and barrier: %q", delivery)
 	}
-	if strings.LastIndex(output, "\x1b[?2026h") > strings.LastIndex(output, "\x1b[?2026l") {
-		t.Fatalf("DEC 2026 update did not close after the reversed OSC 11 delivery: %q", output)
+	if strings.Contains(delivery, "\x1b]11;rgb:1010/1212/1616") {
+		t.Fatalf("superseded OSC 11 theme reached the PTY: %q", delivery)
+	}
+	openMarker, closeMarker := "\x1b[?2026h", "\x1b[?2026l"
+	openAt := strings.Index(delivery, openMarker)
+	if openAt < 0 {
+		t.Fatalf("reversed OSC 11 delivery has no DEC 2026 opening marker after the wire barrier: %q", delivery)
+	}
+	closeRel := strings.Index(delivery[openAt+len(openMarker):], closeMarker)
+	if closeRel < 0 || !strings.Contains(delivery[openAt+len(openMarker):openAt+len(openMarker)+closeRel], "Orpheus") {
+		t.Fatalf("reversed OSC 11 delivery lacks a matching DEC 2026 closing marker around its rendered frame: %q", delivery)
+	}
+	if !strings.Contains(delivery, current) || !strings.HasSuffix(delivery, barrier) {
+		t.Fatalf("latest OSC 11 target and wire barrier were not both captured: %q", delivery)
 	}
 	p.stop(t)
 }
 
 type reverseOSC11DeliveryMsg struct{}
+
+type terminalWakeStateMsg struct {
+	mode string
+}
+
+func TestProgramFiltersEvaluatedKittyWakeAgainstLatestState(t *testing.T) {
+	t.Setenv("TMUX", "")
+	for _, mode := range []string{"floor", "modal", "protocol"} {
+		t.Run(mode, func(t *testing.T) {
+			m := kittyModelForDelivery(t)
+			oldWake := m.kittyOverlayCmd()()
+			intercept := func(programModel *programTestModel, msg tea.Msg) (tea.Cmd, bool) {
+				trigger, ok := msg.(terminalWakeStateMsg)
+				if !ok {
+					return nil, false
+				}
+				switch trigger.mode {
+				case "floor":
+					next, _ := programModel.state.Update(tea.WindowSizeMsg{Width: 30, Height: 10})
+					programModel.state = next.(model)
+				case "modal":
+					programModel.state.ui.helpOpen = true
+					programModel.state.ui.imgs.setOverlaySuppressed(true)
+					programModel.state.kittyOverlayCmd()
+				case "protocol":
+					programModel.state.ui.imgs.setProtocol(imageProtocolNone)
+					programModel.state.kittyOverlayCmd()
+				}
+				return tea.Raw("ORPHEUS_KITTY_STATE_READY"), true
+			}
+			p := startProgramTestWithIntercept(t, m, 80, 24, "Ghostty", intercept)
+			p.program.Send(terminalWakeStateMsg{mode: mode})
+			p.waitOutput(t, "ORPHEUS_KITTY_STATE_READY")
+			beforeDelivery := len(p.output.String())
+			p.program.Send(oldWake)
+			const barrier = "ORPHEUS_KITTY_WIRE_BARRIER"
+			p.program.Send(tea.Raw(barrier)())
+			p.waitOutput(t, barrier)
+			delivery := p.output.String()[beforeDelivery:]
+			if strings.Contains(delivery, "a=T") || strings.Contains(delivery, "a=p") {
+				t.Fatalf("already-evaluated Kitty placement reached PTY after %s update: %q", mode, delivery)
+			}
+			p.stop(t)
+		})
+	}
+}
 
 func TestProgramReboundSearchLetterStaysText(t *testing.T) {
 	m := NewLoaderModel()

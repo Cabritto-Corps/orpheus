@@ -61,9 +61,9 @@ func TestKittyOverlayCmdEmitsRaw(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("expected an overlay command on a fresh intent")
 	}
-	msg, ok := cmd().(tea.RawMsg)
+	msg, ok := runTerminalCommand(cmd).(tea.RawMsg)
 	if !ok {
-		t.Fatalf("expected tea.RawMsg, got %T", cmd())
+		t.Fatalf("expected tea.RawMsg, got %T", runTerminalCommand(cmd))
 	}
 	first := fmt.Sprint(msg.Msg)
 	if !strings.Contains(first, "a=T") {
@@ -107,7 +107,7 @@ func TestKittyOverlayStaleReplaceDroppedAfterModalOpens(t *testing.T) {
 	// The Update wrapper mirrors modal state onto the slot; simulate the
 	// modal-open Update before the queued cmd executes.
 	m.ui.imgs.setOverlaySuppressed(true)
-	msg, ok := cmd().(tea.RawMsg)
+	msg, ok := runTerminalCommand(cmd).(tea.RawMsg)
 	if !ok || !strings.Contains(fmt.Sprint(msg.Msg), "a=d,d=I,i="+oldID) || strings.Contains(fmt.Sprint(msg.Msg), "a=T") {
 		t.Fatalf("stale content should only purge the displaced image after modal open, got %v", msg)
 	}
@@ -127,9 +127,9 @@ func TestKittyOverlayStaleReplaceDroppedAfterModalOpens(t *testing.T) {
 	if hideCmd == nil {
 		t.Fatal("expected the modal hide to bypass suppression")
 	}
-	hideMsg, ok := hideCmd().(tea.RawMsg)
+	hideMsg, ok := runTerminalCommand(hideCmd).(tea.RawMsg)
 	if !ok || !strings.Contains(fmt.Sprint(hideMsg.Msg), "a=d,d=i") {
-		t.Fatalf("expected the hide to deliver under suppression, got %v", hideCmd())
+		t.Fatalf("expected the hide to deliver under suppression, got %v", runTerminalCommand(hideCmd))
 	}
 }
 
