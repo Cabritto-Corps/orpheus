@@ -247,6 +247,26 @@ func TestClientIDFieldUsesThemeBorder(t *testing.T) {
 	}
 }
 
+func TestClientIDActionsAndNoticeStayVisibleWhenFullCopyDoesNotFit(t *testing.T) {
+	for _, width := range []int{40, 64, 80} {
+		t.Run(fmt.Sprintf("%dx17", width), func(t *testing.T) {
+			m := testListModel()
+			m.ui.width, m.ui.height = width, 17
+			m.ui.clientIDSetupOpen = true
+			m.ui.config.RedirectURI = "http://127.0.0.1:8989/callback"
+			m.ui.clientIDInput = "spotify-client-id"
+			m.ui.clientIDNotice = "Client ID is invalid: check app settings"
+
+			view := ansi.Strip(m.clientIDSetupModalView())
+			for _, want := range []string{"Client ID: spotify-client-id", "Save Client ID", "Client ID is invalid"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("%dx17 Client ID modal clipped %q: %q", width, want, view)
+				}
+			}
+		})
+	}
+}
+
 func TestNarrowRecentsUsesSharedEmptyAndLoadingCopy(t *testing.T) {
 	m := guardModel(t, frameVariant{width: 60, height: 20, tab: tabRecents, empty: true})
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "No recent tracks") || strings.Contains(view, "No items.") {
@@ -256,6 +276,30 @@ func TestNarrowRecentsUsesSharedEmptyAndLoadingCopy(t *testing.T) {
 	view := ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "Loading recent tracks") || strings.Contains(view, "No items.") {
 		t.Fatalf("narrow Recents shows the wrong loading state: %q", view)
+	}
+}
+
+func TestSplitRecentsStartupRightPaneShowsOnlyConnectingState(t *testing.T) {
+	m := guardModel(t, frameVariant{width: 64, height: 17, tab: tabRecents, empty: true})
+	m.browse.librarySettled = false
+	view := ansi.Strip(m.recentsTabView())
+	if !strings.Contains(view, startupText) || strings.Contains(view, "recent tracks") {
+		t.Fatalf("split Recents startup pane shows inconsistent copy: %q", view)
+	}
+}
+
+func TestAlbumsEmptyHintUsesConfiguredRefreshKey(t *testing.T) {
+	m := guardModel(t, frameVariant{width: 80, height: 24, tab: tabAlbums, empty: true})
+	m.transport.playerConnecting = false
+	m.transport.statePushSeen = true
+	m.transport.queueMetaPending = false
+	m.transport.revealArmed = false
+	m.browse.librarySettled = true
+	m.browse.playlistsLoading = false
+	m.ui.keys.Refresh = key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "refresh"))
+	view := ansi.Strip(m.albumBrowserPanel(80, m.bodyLayout().bodyH))
+	if !strings.Contains(view, "press z to refresh") || strings.Contains(view, "press r to refresh") {
+		t.Fatalf("Albums empty hint ignored configured key: %q", view)
 	}
 }
 

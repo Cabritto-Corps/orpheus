@@ -97,7 +97,6 @@ func cleanClientIDPaste(text string) string {
 
 func (m model) clientIDSetupModalView() string {
 	w := min(68, m.ui.width-4)
-	compact := m.bodyLayout().compact
 	field := m.ui.clientIDInput
 	if field == "" {
 		if m.ui.clientIDEditing {
@@ -112,40 +111,38 @@ func (m model) clientIDSetupModalView() string {
 	if m.ui.clientIDComplete {
 		field = m.styles.styleDimmed.Render("Saved")
 	}
-	var body string
-	if compact {
-		contentW := max(12, w-modalContentInset)
-		uri := ansi.Hardwrap(m.ui.config.RedirectURI, contentW, false)
-		input := fitCell("Client ID: "+field, contentW)
-		rows := []string{"Redirect URI", uri, input, m.styles.modalRow("Save Client ID", "enter", false, w)}
-		if m.ui.clientIDSaving {
-			rows[3] = fitCell("Saving Client ID…", contentW)
-		}
-		if m.ui.clientIDNotice != "" {
-			rows = append(rows, m.styles.styleModalHint.Render(fitCell(m.ui.clientIDNotice, contentW)))
-		}
-		body = lipgloss.JoinVertical(lipgloss.Left, rows...)
-	} else {
-		body = lipgloss.JoinVertical(lipgloss.Left,
-			"Create a Spotify app and add this Redirect URI:",
-			m.styles.styleModalHint.Render(m.ui.config.RedirectURI),
-			"Select Web API and Web Playback SDK.",
-			"In User Management, add your Spotify account email as a user.",
-			"",
-			m.styles.modalRow("Open dashboard", "o", false, w),
-			m.styles.modalRow("Open setup guide", "t", false, w),
-			m.styles.modalRow("Copy dashboard link", "c", false, w),
-			lipgloss.NewStyle().Width(max(12, w-modalContentInset)).Border(m.styles.themeBorder()).Padding(0, 1).Render(field),
-			m.styles.modalRow("Save Client ID", "enter", false, w),
-		)
+	contentW := max(12, w-modalContentInset)
+	uri := ansi.Hardwrap(m.ui.config.RedirectURI, contentW, false)
+	compactRows := []string{"Redirect URI", uri, fitCell("Client ID: "+field, contentW), m.styles.modalRow("Save Client ID", "enter", false, w)}
+	if m.ui.clientIDSaving {
+		compactRows[3] = fitCell("Saving Client ID…", contentW)
 	}
-	if !compact {
-		if m.ui.clientIDSaving {
-			body = lipgloss.JoinVertical(lipgloss.Left, body, "", "Saving Client ID…")
-		}
-		if m.ui.clientIDNotice != "" {
-			body = lipgloss.JoinVertical(lipgloss.Left, body, "", m.styles.styleModalHint.Render(m.ui.clientIDNotice))
-		}
+	if m.ui.clientIDNotice != "" {
+		compactRows = append(compactRows, m.styles.styleModalHint.Render(fitCell(m.ui.clientIDNotice, contentW)))
+	}
+	compactBody := lipgloss.JoinVertical(lipgloss.Left, compactRows...)
+	fullBody := lipgloss.JoinVertical(lipgloss.Left,
+		"Create a Spotify app and add this Redirect URI:",
+		m.styles.styleModalHint.Render(m.ui.config.RedirectURI),
+		"Select Web API and Web Playback SDK.",
+		"In User Management, add your Spotify account email as a user.",
+		"",
+		m.styles.modalRow("Open dashboard", "o", false, w),
+		m.styles.modalRow("Open setup guide", "t", false, w),
+		m.styles.modalRow("Copy dashboard link", "c", false, w),
+		lipgloss.NewStyle().Width(max(12, w-modalContentInset)).Border(m.styles.themeBorder()).Padding(0, 1).Render(field),
+		m.styles.modalRow("Save Client ID", "enter", false, w),
+	)
+	if m.ui.clientIDSaving {
+		fullBody = lipgloss.JoinVertical(lipgloss.Left, fullBody, "", "Saving Client ID…")
+	}
+	if m.ui.clientIDNotice != "" {
+		fullBody = lipgloss.JoinVertical(lipgloss.Left, fullBody, "", m.styles.styleModalHint.Render(m.ui.clientIDNotice))
+	}
+	compact := m.bodyLayout().compact || contentSizedModalHeight(m.ui.width, m.ui.height, w, fullBody) > max(4, m.ui.height-2)
+	body := fullBody
+	if compact {
+		body = compactBody
 	}
 	hint := "o dashboard · t guide · c copy · i edit ID"
 	if m.ui.clientIDEditing {
