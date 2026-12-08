@@ -130,7 +130,7 @@ func (m model) handleTickMsg() (tea.Model, tea.Cmd) {
 	}
 	if m.ui.activeTab == tabPlayer && m.transport.status != nil {
 		url := strings.TrimSpace(m.transport.status.AlbumImageURL)
-		if url != "" && m.ui.imgs.shouldQueuePriorityLoad(url) {
+		if url != "" && m.ui.imgs.shouldQueueLoadWithCooldown(url, imageFetchFailCooldown) {
 			playerCoverCmd = m.loadImageCmd(url, true)
 			m.ui.playerCoverRefreshTick = 0
 		} else if m.ui.playerCoverRefreshTick >= playerCoverRefreshEvery {
@@ -203,26 +203,8 @@ func (m model) handlePlaylistsMsg(msg playlistsMsg) (tea.Model, tea.Cmd) {
 		ImageURL: likedSongsImageURL,
 	}})
 	alItems := make([]list.Item, 0, len(msg.items))
-	seenPl := make(map[string]struct{}, len(plItems))
-	for _, item := range plItems {
-		pl, ok := item.(playlistItem)
-		if !ok {
-			continue
-		}
-		if pl.summary.Kind == spotify.ContextKindLikedSongs {
-			continue
-		}
-		seenPl[pl.summary.ID] = struct{}{}
-	}
+	seenPl := make(map[string]struct{}, len(msg.items))
 	seenAl := make(map[string]struct{}, len(alItems))
-	for _, item := range alItems {
-		pl, ok := item.(playlistItem)
-		if !ok {
-			continue
-		}
-		seenAl[pl.summary.ID] = struct{}{}
-	}
-
 	missingImageURLs := 0
 	for _, pl := range msg.items {
 		item := playlistItem{summary: pl}
@@ -230,25 +212,18 @@ func (m model) handlePlaylistsMsg(msg playlistsMsg) (tea.Model, tea.Cmd) {
 			if _, exists := seenAl[pl.ID]; !exists {
 				alItems = append(alItems, item)
 				seenAl[pl.ID] = struct{}{}
+				if strings.TrimSpace(pl.ImageURL) == "" {
+					missingImageURLs++
+				}
 			}
 		} else {
 			if _, exists := seenPl[pl.ID]; !exists {
 				plItems = append(plItems, item)
 				seenPl[pl.ID] = struct{}{}
+				if strings.TrimSpace(pl.ImageURL) == "" {
+					missingImageURLs++
+				}
 			}
-		}
-	}
-
-	for _, item := range plItems {
-		pl, ok := item.(playlistItem)
-		if ok && strings.TrimSpace(pl.summary.ImageURL) == "" {
-			missingImageURLs++
-		}
-	}
-	for _, item := range alItems {
-		al, ok := item.(playlistItem)
-		if ok && strings.TrimSpace(al.summary.ImageURL) == "" {
-			missingImageURLs++
 		}
 	}
 
@@ -356,11 +331,7 @@ func (m model) handleImageLoadFailure(url string, err error) (model, tea.Cmd) {
 	if spotify.IsRateLimitError(err) {
 		m.ui.imgs.markFailed(url)
 		m.ui.cover.clearRetry(url)
-		if wait, ok := spotify.RateLimitRetryAfter(err); ok {
-			m.ui.cover.pauseSweep(min(wait, sweepPauseMax))
-		} else {
-			m.ui.cover.pauseSweep(time.Minute)
-		}
+		m.pauseCoverSweepForRateLimit(err)
 		return m, nil
 	}
 	attempt := m.ui.cover.imageRetryCount[url] + 1
@@ -375,6 +346,14 @@ func (m model) handleImageLoadFailure(url string, err error) (model, tea.Cmd) {
 	}
 	_, token := m.ui.cover.nextRetry(url)
 	return m, m.imageRetryCmd(url, attempt, token)
+}
+
+func (m *model) pauseCoverSweepForRateLimit(err error) {
+	if wait, ok := spotify.RateLimitRetryAfter(err); ok {
+		m.ui.cover.pauseSweep(min(wait, sweepPauseMax))
+		return
+	}
+	m.ui.cover.pauseSweep(time.Minute)
 }
 
 func (m model) handleImageRetryMsg(msg imageRetryMsg) (tea.Model, tea.Cmd) {
@@ -396,11 +375,7 @@ func (m model) handleCoverImageResolvedMsg(msg coverImageResolvedMsg) (tea.Model
 	delete(m.ui.cover.resolveInFlight, key)
 	if msg.err != nil {
 		if spotify.IsRateLimitError(msg.err) {
-			if wait, ok := spotify.RateLimitRetryAfter(msg.err); ok {
-				m.ui.cover.pauseSweep(min(wait, sweepPauseMax))
-			} else {
-				m.ui.cover.pauseSweep(time.Minute)
-			}
+			m.pauseCoverSweepForRateLimit(msg.err)
 		}
 		slog.Warn("resolve context image URL failed", "kind", msg.kind, "id", msg.id, "error", msg.err)
 		return m, nil
@@ -479,10 +454,6 @@ func (m model) handleSeekDebounceMsg(msg seekDebounceMsg) (tea.Model, tea.Cmd) {
 
 func (m model) handleFilterMatchesMsg(msg list.FilterMatchesMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
-	if m.ui.helpOpen {
-		m.ensureHelpViewport()
-	}
-
 	if m.ui.trackPopupOpen {
 		m.ui.trackPopupList, cmd = m.ui.trackPopupList.Update(msg)
 		return m, cmd
@@ -544,11 +515,7 @@ func (m model) handleCoverImageURLsBatchResolvedMsg(msg coverImageURLsBatchResol
 		delete(m.ui.cover.resolveInFlight, key)
 		if r.err != nil {
 			if spotify.IsRateLimitError(r.err) {
-				if wait, ok := spotify.RateLimitRetryAfter(r.err); ok {
-					m.ui.cover.pauseSweep(min(wait, sweepPauseMax))
-				} else {
-					m.ui.cover.pauseSweep(time.Minute)
-				}
+				m.pauseCoverSweepForRateLimit(r.err)
 			}
 			continue
 		}

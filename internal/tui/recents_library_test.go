@@ -46,6 +46,26 @@ func TestRecentsLibraryAggregatesAndDeduplicatesSources(t *testing.T) {
 	}
 }
 
+func TestRecentsRefreshUsesLiveBindingAndReloadsLibrary(t *testing.T) {
+	catalog := fakeCatalog{recent: func(int) ([]spotify.QueueItem, error) {
+		return []spotify.QueueItem{{ID: "recent", Name: "Recent song"}}, nil
+	}}
+	m := newModel(context.Background(), catalog, config.Config{}, nil, nil, nil)
+	m.browse.recentsLoadErr = fmt.Errorf("stale load failure")
+	next, cmd := m.handleRecentsKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	got := next.(model)
+	if !got.browse.recentsLoading || got.browse.recentsLoadErr != nil {
+		t.Fatalf("refresh state: loading=%t error=%v", got.browse.recentsLoading, got.browse.recentsLoadErr)
+	}
+	if cmd == nil {
+		t.Fatal("refresh did not start a recents load")
+	}
+	msg, ok := cmd().(recentsLibraryMsg)
+	if !ok || msg.err != nil || len(msg.recentTracks) != 1 || msg.recentTracks[0].ID != "recent" {
+		t.Fatalf("refresh result = %#v, want one recent track", msg)
+	}
+}
+
 func TestPlaySingleTrackFreezesOutgoingDuration(t *testing.T) {
 	m := NewLoaderModel()
 	m.tuiCmdCh = make(chan librespot.TUICommand, 2)
@@ -53,7 +73,7 @@ func TestPlaySingleTrackFreezesOutgoingDuration(t *testing.T) {
 		TrackID: "spotify:track:aaa", TrackName: "A", ArtistName: "Artist",
 		DurationMS: 180000, AlbumImageURL: "cover-a",
 	}
-	next, _ := m.playSingleTrack("spotify:track:bbb", "", nil)
+	next, _ := m.playSingleTrack(tabPlayer, "spotify:track:bbb", "", nil)
 	got := next.(model)
 	if len(got.browse.sessionRecentTracks) != 1 {
 		t.Fatalf("outgoing track was not frozen: %#v", got.browse.sessionRecentTracks)

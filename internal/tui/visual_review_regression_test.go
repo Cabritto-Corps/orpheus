@@ -161,7 +161,7 @@ func TestKeybindsTableHasAsciiCursorMarker(t *testing.T) {
 	m.styles.colorProfile = colorprofile.Ascii
 	m.ui.settings.keysCursor = 0
 	view := strings.Split(ansi.Strip(m.settingsKeysTable(100, 20).View()), "\n")
-	selected := settingsKeyActions[0].label
+	selected := actionRegistry[0].label
 	selectedLine := ""
 	for _, line := range view {
 		if strings.Contains(line, selected) {

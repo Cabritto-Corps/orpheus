@@ -258,8 +258,8 @@ func (s *themeStyles) swatchBar(swatches []themeSwatch) string {
 // ctrl+c (guaranteed quit) and enter/return (contextual, shared by
 // design) are exempt.
 func keyConflictActions(k keyMap) map[string]bool {
-	keysOf := make(map[string][]string, len(settingsKeyActions))
-	for _, entry := range settingsKeyActions {
+	keysOf := make(map[string][]string, len(actionRegistry))
+	for _, entry := range actionRegistry {
 		keys, ok := defaultKeysForAction(k, entry.action)
 		if !ok {
 			continue
@@ -297,7 +297,7 @@ func keyConflictActions(k keyMap) map[string]bool {
 // Registry order, so hints never reshuffle between frames.
 func sortedConflictActions(conflicts map[string]bool) []string {
 	out := make([]string, 0, len(conflicts))
-	for _, entry := range settingsKeyActions {
+	for _, entry := range actionRegistry {
 		if conflicts[entry.action] {
 			out = append(out, entry.action)
 		}

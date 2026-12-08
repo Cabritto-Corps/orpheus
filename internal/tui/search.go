@@ -2,11 +2,9 @@ package tui
 
 import (
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
-	golibrespot "github.com/elxgy/go-librespot"
 
 	"orpheus/internal/librespot"
 	"orpheus/internal/spotify"
@@ -217,54 +215,21 @@ func (m model) selectSearchResult(result spotify.SearchResultItem) (tea.Model, t
 			TrackCount: result.TrackCount, ImageURL: result.ImageURL,
 		}})
 	}
-	next, cmd := m.playSingleTrack(result.URI, result.ImageURL, []librespot.PlaybackStateQueueEntry{
+	next, cmd := m.playSingleTrack(tabSearch, result.URI, result.ImageURL, []librespot.PlaybackStateQueueEntry{
 		{ID: result.ID, Name: result.Name, Artist: result.Owner, DurationMS: result.DurationMS, ImageURL: result.ImageURL},
 	})
 	played := next.(model)
-	// Keep the search results available after playing a song. Arrows browse;
-	// Enter plays another result. Album contexts and artist stations open Player.
-	played.ui.activeTab = tabSearch
 	return played, tea.Batch(cmd, played.kittyOverlayCmd())
 }
 
 func (m model) playArtistStation(result spotify.SearchResultItem) (tea.Model, tea.Cmd) {
-	m.ui.activeTab = tabPlayer
-	m.transport.playbackErr = nil
-	m.freezeSessionTrack(m.transport.status)
-	if m.transport.status != nil {
-		m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(m.transport.status.TrackID)
-		m.transport.pendingContextFromAt = time.Now()
-	}
-	m.transport.queue = nil
-	m.transport.queueHasMore = false
-	m.transport.stableQueueLen = 0
-	if m.transport.status != nil {
-		m.transport.status.ProgressMS = 0
-		m.transport.status.DurationMS = 0
-	}
-	m.transport.interpolationSyncAt = time.Time{}
-	m.transport.interpolationProgressMS = 0
-	m.beginTransportTransition()
+	m.preparePlaybackTransition(tabPlayer)
 	cmd := librespot.TUICommand{Kind: librespot.TUICommandPlayStation, URI: result.URI}
 	return m, tea.Batch(m.sendTUICommandOrRetry(cmd), m.loadImageCmd(result.ImageURL, true))
 }
 
-func (m model) playSingleTrack(uri, imageURL string, seeds []librespot.PlaybackStateQueueEntry) (tea.Model, tea.Cmd) {
-	m.ui.activeTab = tabPlayer
-	m.transport.playbackErr = nil
-	m.freezeSessionTrack(m.transport.status)
-	if m.transport.status != nil {
-		m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(m.transport.status.TrackID)
-		m.transport.pendingContextFromAt = time.Now()
-		m.transport.status.ProgressMS = 0
-		m.transport.status.DurationMS = 0
-	}
-	m.transport.queue = nil
-	m.transport.queueHasMore = false
-	m.transport.stableQueueLen = 0
-	m.transport.interpolationSyncAt = time.Time{}
-	m.transport.interpolationProgressMS = 0
-	m.beginTransportTransition()
+func (m model) playSingleTrack(targetTab tab, uri, imageURL string, seeds []librespot.PlaybackStateQueueEntry) (tea.Model, tea.Cmd) {
+	m.preparePlaybackTransition(targetTab)
 	cmd := librespot.TUICommand{Kind: librespot.TUICommandPlayTrack, URI: uri, Seed: seeds}
 	return m, tea.Batch(m.sendTUICommandOrRetry(cmd), m.loadImageCmd(imageURL, true))
 }

@@ -677,18 +677,18 @@ func TestImageCacheBeginLoadDedupesInflightAndCached(t *testing.T) {
 
 func TestImageCacheShouldQueueLoad(t *testing.T) {
 	cache := newImgCache()
-	if !cache.shouldQueueLoad("u1") {
+	if !cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected fresh URL to be queueable")
 	}
 	if !cache.beginLoad("u1") {
 		t.Fatal("expected beginLoad to start")
 	}
-	if cache.shouldQueueLoad("u1") {
+	if cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected inflight URL to be skipped")
 	}
 	cache.finishLoad("u1")
 	cache.setImage("u1", image.NewRGBA(image.Rect(0, 0, 2, 2)), 0, 0)
-	if cache.shouldQueueLoad("u1") {
+	if cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected cached URL to be skipped")
 	}
 }
@@ -702,10 +702,10 @@ func TestImageCacheShouldQueueLoadWhenKittyEncodedMissing(t *testing.T) {
 	delete(cache.encoded, "u1")
 	cache.mu.Unlock()
 
-	if !cache.shouldQueueLoad("u1") {
+	if !cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected kitty URL to be queueable when encoded payload is missing")
 	}
-	if !cache.shouldQueuePriorityLoad("u1") {
+	if !cache.shouldQueueLoadWithCooldown("u1", imageFetchPriorityFailCooldown) {
 		t.Fatal("expected kitty priority queue to include URLs missing encoded payload")
 	}
 }

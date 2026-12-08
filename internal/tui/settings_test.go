@@ -176,7 +176,7 @@ func TestSettingsKeyCaptureRoundTrip(t *testing.T) {
 	if next.ui.settings.mode != settingsModeKeys {
 		t.Fatalf("enter on keybinds row should open the keys list, mode=%v", next.ui.settings.mode)
 	}
-	for _, entry := range settingsKeyActions {
+	for _, entry := range actionRegistry {
 		if entry.action == "play_pause" {
 			break
 		}
