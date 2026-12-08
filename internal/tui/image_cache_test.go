@@ -347,6 +347,7 @@ func TestHandleImageLoadedMsgForCurrentPlayerCoverForcesKittyRedraw(t *testing.T
 	if emit, _, _ := m.ui.imgs.commitOverlayIntent(intent); !emit {
 		t.Fatal("expected initial overlay commit to emit")
 	}
+	m.ui.imgs.markOverlayRendered(m.ui.imgs.overlay.shownID)
 	if emit, _, _ := m.ui.imgs.commitOverlayIntent(intent); emit {
 		t.Fatal("expected unchanged overlay to suppress redraw before the load")
 	}
@@ -384,6 +385,7 @@ func TestHandleImageLoadedMsgForOtherURLDoesNotForceKittyRedraw(t *testing.T) {
 	if emit, _, _ := m.ui.imgs.commitOverlayIntent(intent); !emit {
 		t.Fatal("expected initial overlay commit to emit")
 	}
+	m.ui.imgs.markOverlayRendered(m.ui.imgs.overlay.shownID)
 
 	nextModel, _ := m.handleImageLoadedMsg(imageLoadedMsg{url: "u2"})
 	got := nextModel.(model)

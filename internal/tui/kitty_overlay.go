@@ -55,9 +55,15 @@ type overlayIntent struct {
 type overlayState struct {
 	shown   overlayIntent
 	shownID uint64
-	visible bool
-	force   bool
-	nextID  uint64
+	// renderedID is the last image ID emitted by the command path. shownID
+	// may describe a newer queued intent that has not reached the renderer.
+	renderedID        uint64
+	visible           bool
+	force             bool
+	nextID            uint64
+	frameRevision     uint64
+	deliveredRevision uint64
+	latestFrame       kittyOverlayFrame
 	// Placement IDs mint per emission: the renderer diffs frames and
 	// swallows byte-identical emissions, so a restore would be dropped
 	// unless it differs. Targeting is always image-scoped (d=i,i=) —
@@ -87,12 +93,20 @@ func (c *imgCache) commitOverlayIntent(intent overlayIntent) (emit bool, transmi
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.overlay.force && intent == c.overlay.shown && c.overlay.visible {
-		return false, 0, 0
+		if c.overlay.frameRevision > c.overlay.deliveredRevision &&
+			c.overlay.latestFrame.content && c.overlay.latestFrame.imageID == c.overlay.shownID {
+			return false, 0, 0
+		}
+		if c.overlay.pendingRestore && c.overlay.renderedID == c.overlay.shownID {
+			return false, c.overlay.renderedID, 0
+		}
+		if c.overlay.renderedID == c.overlay.shownID {
+			return false, 0, 0
+		}
+		return true, c.overlay.shownID, c.overlay.renderedID
 	}
 	c.overlay.nextID++
-	if c.overlay.visible {
-		displacedID = c.overlay.shownID
-	}
+	displacedID = c.overlay.renderedID
 	// A new subject supersedes an empty/modal hide; only an unchanged subject
 	// should consume pendingRestore and re-place the existing image.
 	c.overlay.pendingRestore = false
@@ -103,17 +117,59 @@ func (c *imgCache) commitOverlayIntent(intent overlayIntent) (emit bool, transmi
 	return true, c.overlay.shownID, displacedID
 }
 
+func (c *imgCache) queueOverlayFrame(frame kittyOverlayFrame) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if frame.preservePending {
+		return false
+	}
+	c.overlay.frameRevision++
+	c.overlay.latestFrame = frame
+	if frame.bytes == "" {
+		c.overlay.deliveredRevision = c.overlay.frameRevision
+		return false
+	}
+	return true
+}
+
+func (c *imgCache) deliverLatestOverlayFrame() (kittyOverlayFrame, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.overlay.deliveredRevision == c.overlay.frameRevision {
+		return kittyOverlayFrame{}, false
+	}
+	c.overlay.deliveredRevision = c.overlay.frameRevision
+	frame := c.overlay.latestFrame
+	if frame.content && c.overlay.suppressOverlay {
+		c.overlay.force = true
+		frame = kittyOverlayFrame{bytes: frame.cleanup}
+	}
+	if frame.content && frame.imageID != 0 {
+		c.overlay.renderedID = frame.imageID
+	}
+	return frame, frame.bytes != ""
+}
+
+func (c *imgCache) markOverlayRendered(imageID uint64) {
+	if imageID == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.overlay.renderedID = imageID
+}
+
 // hideOverlayForEmptyPreview removes the active placement but retains its
 // image data for an unchanged preview to restore. Repeat the delete each
 // empty frame so a missed terminal packet cannot leave ghost art behind.
 func (c *imgCache) hideOverlayForEmptyPreview() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.overlay.visible || c.overlay.shownID == 0 {
+	if !c.overlay.visible || c.overlay.renderedID == 0 {
 		return ""
 	}
 	c.overlay.pendingRestore = true
-	return deleteKittyImage(c.overlay.shownID)
+	return deleteKittyImage(c.overlay.renderedID)
 }
 
 // hideOverlayWhileModal drops the shown cover under an open modal with an
@@ -124,11 +180,11 @@ func (c *imgCache) hideOverlayForEmptyPreview() string {
 func (c *imgCache) hideOverlayWhileModal() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.overlay.visible || c.overlay.shownID == 0 {
+	if !c.overlay.visible || c.overlay.renderedID == 0 {
 		return ""
 	}
 	c.overlay.pendingRestore = true
-	return deleteKittyImage(c.overlay.shownID)
+	return deleteKittyImage(c.overlay.renderedID)
 }
 
 // takePendingOverlayRestore pops the modal-hide restore flag.
@@ -178,12 +234,12 @@ func (c *imgCache) takePendingKittyPurge() uint64 {
 func (c *imgCache) frameOverlayPlacement(r artRect) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.overlay.visible || c.overlay.shownID == 0 || r.empty() {
+	if !c.overlay.visible || c.overlay.renderedID == 0 || r.empty() {
 		return ""
 	}
 	c.overlay.placementSeq++
 	next := c.overlay.placementSeq
-	id := c.overlay.shownID
+	id := c.overlay.renderedID
 	out := fmt.Sprintf("\x1b[%d;%dH", r.row, r.col)
 	out += deleteKittyImage(id)
 	o := kitty.Options{
@@ -223,12 +279,20 @@ func (c *imgCache) resetKittyOverlayStateLocked() {
 	// pending purge. nextID and placementSeq never reset — a reused ID
 	// could resurrect a deleted image.
 	purgeID := c.overlay.purgeID
-	if c.overlay.visible && c.overlay.shownID != 0 {
-		purgeID = c.overlay.shownID
+	if c.overlay.renderedID != 0 {
+		purgeID = c.overlay.renderedID
 	}
 	nextID := c.overlay.nextID
 	placementSeq := c.overlay.placementSeq
-	c.overlay = overlayState{force: true, nextID: nextID, placementSeq: placementSeq, purgeID: purgeID}
+	revision := c.overlay.frameRevision + 1
+	c.overlay = overlayState{
+		force:             true,
+		nextID:            nextID,
+		placementSeq:      placementSeq,
+		purgeID:           purgeID,
+		frameRevision:     revision,
+		deliveredRevision: revision,
+	}
 }
 
 func (c *imgCache) kittyDisplayedURL() string {

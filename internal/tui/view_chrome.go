@@ -180,7 +180,9 @@ func (m model) tabBarView() string {
 	sep := m.styles.styleDivider.Render("\u2502")
 	bar := strings.Join(parts, sep)
 	if compact {
-		return fitCell(strings.Join(parts, m.styles.styleDivider.Render(" ")), m.ui.width)
+		out := fitCell(strings.Join(parts, m.styles.styleDivider.Render(" ")), m.ui.width)
+		m.styles.tabBar.put(key, out)
+		return out
 	}
 	underline := m.styles.sectionDivider(m.ui.width)
 	out := bar + "\n" + underline
@@ -347,6 +349,9 @@ func frameKittyBytes(out string) string {
 
 func (m model) kittyOverlay() string {
 	frame := m.kittyCoverOverlayFrame()
+	if frame.content && m.ui.imgs != nil {
+		m.ui.imgs.markOverlayRendered(frame.imageID)
+	}
 	return frameKittyBytes(frame.bytes)
 }
 
@@ -354,29 +359,20 @@ func (m model) kittyOverlay() string {
 // modal opened would restore the image over the scrim. Pure deletes bypass
 // the guard — a stray delete self-heals, a stray placement corrupts.
 func (m model) kittyOverlayCmd() tea.Cmd {
-	frame := m.kittyCoverOverlayFrame()
-	if frame.bytes == "" {
+	imgs := m.ui.imgs
+	if imgs == nil {
 		return nil
 	}
-	framed := frameKittyBytes(frame.bytes)
-	if !frame.content {
-		return tea.Raw(framed)
-	}
-	imgs := m.ui.imgs
-	inner := tea.Raw(framed)
-	var cleanup tea.Cmd
-	if frame.cleanup != "" {
-		cleanup = tea.Raw("\x1b7" + frame.cleanup + "\x1b8")
+	frame := m.kittyCoverOverlayFrame()
+	if !imgs.queueOverlayFrame(frame) {
+		return nil
 	}
 	return func() tea.Msg {
-		if imgs != nil && imgs.overlaySuppressed() {
-			imgs.forceKittyRedraw()
-			if cleanup != nil {
-				return cleanup()
-			}
+		latest, ok := imgs.deliverLatestOverlayFrame()
+		if !ok {
 			return nil
 		}
-		return inner()
+		return tea.Raw(frameKittyBytes(latest.bytes))()
 	}
 }
 
@@ -403,9 +399,11 @@ func (m model) kittyOverlayBytes() (string, bool) {
 }
 
 type kittyOverlayFrame struct {
-	bytes   string
-	cleanup string
-	content bool
+	bytes           string
+	cleanup         string
+	imageID         uint64
+	content         bool
+	preservePending bool
 }
 
 func (m model) kittyCoverOverlayFrame() kittyOverlayFrame {
@@ -533,9 +531,9 @@ func (m model) kittyTransmitNewCoverFrame(intent overlayIntent, rect artRect, en
 		// shows as the art blinking at tick cadence. The one exception is a
 		// modal-close restore, which reneeds its erased placement.
 		if !m.ui.imgs.takePendingOverlayRestore() {
-			return kittyOverlayFrame{bytes: purgePrefix, cleanup: purgePrefix}
+			return kittyOverlayFrame{bytes: purgePrefix, cleanup: purgePrefix, preservePending: purgePrefix == ""}
 		}
-		return kittyOverlayFrame{bytes: purgePrefix + m.ui.imgs.frameOverlayPlacement(rect), cleanup: purgePrefix, content: true}
+		return kittyOverlayFrame{bytes: purgePrefix + m.ui.imgs.frameOverlayPlacement(rect), cleanup: purgePrefix, imageID: transmitID, content: true}
 	}
 	payload := buildKittyPayload(encoded, rect.cols, rect.rows, transmitID)
 	if payload == "" {
@@ -548,6 +546,7 @@ func (m model) kittyTransmitNewCoverFrame(intent overlayIntent, rect artRect, en
 	return kittyOverlayFrame{
 		bytes:   purgePrefix + fmt.Sprintf("\x1b[%d;%dH%s%s", rect.row, rect.col, payload, deleteKittyImageData(displacedID)),
 		cleanup: purgePrefix + deleteKittyImageData(displacedID),
+		imageID: transmitID,
 		content: true,
 	}
 }

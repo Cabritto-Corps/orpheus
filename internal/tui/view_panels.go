@@ -84,10 +84,8 @@ func (m model) stableAlbumSelection() (playlistItem, bool) {
 
 func (m model) stableRecentSelection() (trackItem, bool) {
 	if m.browse.recentsList.FilterState() == list.Filtering && m.browse.filterRestorable {
-		items := m.browse.recentsList.Items()
-		if m.browse.filterSavedIdx >= 0 && m.browse.filterSavedIdx < len(items) {
-			item, ok := items[m.browse.filterSavedIdx].(trackItem)
-			return item, ok
+		if m.browse.filterSavedRecentValid {
+			return m.browse.filterSavedRecent, true
 		}
 	}
 	item, ok := m.browse.recentsList.SelectedItem().(trackItem)

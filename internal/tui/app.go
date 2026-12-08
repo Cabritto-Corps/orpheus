@@ -325,13 +325,15 @@ func (m model) Init() tea.Cmd {
 
 func keyMatches(msg tea.KeyPressMsg, b key.Binding) bool {
 	k := msg.Key()
-	// Terminals may attach lock-state modifiers (Caps/Num/Scroll Lock) to
-	// every key event. They are state, not intentional shortcut modifiers.
-	k.Mod &^= tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock
+	k.Mod = normalizeKeyModifiers(k.Mod)
 	for _, spec := range b.Keys() {
 		if matchKeySpec(k, spec) {
 			return true
 		}
 	}
 	return false
+}
+
+func normalizeKeyModifiers(mod tea.KeyMod) tea.KeyMod {
+	return mod &^ (tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock)
 }

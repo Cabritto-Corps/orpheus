@@ -119,6 +119,7 @@ func TestOverlayDisplacedImageDeletedByID(t *testing.T) {
 	if !emit || tx == 0 || disp != 0 {
 		t.Fatalf("expected first commit to emit with fresh ID and no delete, got emit=%v tx=%d disp=%d", emit, tx, disp)
 	}
+	c.markOverlayRendered(tx)
 	if emit, _, _ := c.commitOverlayIntent(a); emit {
 		t.Fatal("expected unchanged intent to suppress output")
 	}

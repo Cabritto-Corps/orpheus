@@ -8,13 +8,17 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
-	"github.com/charmbracelet/x/ansi"
 
 	"orpheus/internal/config"
 )
 
 const spotifyDashboardURL = "https://developer.spotify.com/dashboard"
 const spotifySetupTutorialURL = "https://github.com/Cabritto-Corps/orpheus/blob/main/tutorial.md"
+
+type clientIDRedirectCopyMsg struct {
+	uri string
+	err error
+}
 
 func (m model) handleClientIDSetupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if msg.Code == tea.KeyEscape || (!m.ui.clientIDEditing || !isPrintableKeyPress(msg)) && keyMatches(msg, m.ui.keys.CloseModal) {
@@ -49,6 +53,8 @@ func (m model) handleClientIDSetupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return clientIDBrowserMsg{err: err} })
 		case keyMatches(msg, key.NewBinding(key.WithKeys("c"))):
 			return m, func() tea.Msg { return clientIDCopyMsg{err: clipboard.WriteAll(spotifyDashboardURL)} }
+		case keyMatches(msg, key.NewBinding(key.WithKeys("r", "R"))):
+			return m, clientIDRedirectCopyCmd(m.ui.config.RedirectURI, clipboard.WriteAll)
 		case keyMatches(msg, key.NewBinding(key.WithKeys("t"))):
 			cmd, err := browserCommand(spotifySetupTutorialURL)
 			if err != nil {
@@ -86,6 +92,10 @@ func (m model) handleClientIDSetupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	return m, nil
 }
 
+func clientIDRedirectCopyCmd(uri string, write func(string) error) tea.Cmd {
+	return func() tea.Msg { return clientIDRedirectCopyMsg{uri: uri, err: write(uri)} }
+}
+
 func cleanClientIDPaste(text string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) || unicode.IsControl(r) {
@@ -112,8 +122,13 @@ func (m model) clientIDSetupModalView() string {
 		field = m.styles.styleDimmed.Render("Saved")
 	}
 	contentW := max(12, w-modalContentInset)
-	uri := ansi.Hardwrap(m.ui.config.RedirectURI, contentW, false)
-	compactRows := []string{"Redirect URI", uri, fitCell("Client ID: "+field, contentW), m.styles.modalRow("Save Client ID", "enter", false, w)}
+	uriLabel := "Redirect URI: "
+	compactRows := []string{
+		fitCell(uriLabel+truncate(m.ui.config.RedirectURI, max(1, contentW-lipgloss.Width(uriLabel))), contentW),
+		m.styles.modalRow("Copy URI", "r", false, w),
+		fitCell("Client ID: "+field, contentW),
+		m.styles.modalRow("Save Client ID", "enter", false, w),
+	}
 	if m.ui.clientIDSaving {
 		compactRows[3] = fitCell("Saving Client ID…", contentW)
 	}
@@ -144,7 +159,7 @@ func (m model) clientIDSetupModalView() string {
 	if compact {
 		body = compactBody
 	}
-	hint := "o dashboard · t guide · c copy · i edit ID"
+	hint := "o dashboard · t guide · c copy · i edit ID · r copy URI"
 	if m.ui.clientIDEditing {
 		hint = "terminal paste · enter save · " + modalEditExitHint(m.ui.keys.CloseModal)
 	}

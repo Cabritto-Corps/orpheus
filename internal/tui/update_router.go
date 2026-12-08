@@ -99,6 +99,13 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.ui.clientIDNotice = "Dashboard link copied to clipboard."
 		}
 		return m, nil
+	case clientIDRedirectCopyMsg:
+		if msg.err != nil {
+			m.ui.clientIDNotice = "Could not copy the Redirect URI: " + msg.err.Error()
+		} else {
+			m.ui.clientIDNotice = "Redirect URI copied to clipboard."
+		}
+		return m, nil
 	case clientIDGuideBrowserMsg:
 		if msg.err != nil {
 			m.ui.clientIDNotice = "Could not open the setup guide: " + msg.err.Error()
