@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 
 	"orpheus/internal/config"
@@ -46,6 +48,26 @@ func TestRecentsLibraryAggregatesAndDeduplicatesSources(t *testing.T) {
 	}
 }
 
+func TestRecentsRefreshUsesLiveBindingAndReloadsLibrary(t *testing.T) {
+	catalog := fakeCatalog{recent: func(int) ([]spotify.QueueItem, error) {
+		return []spotify.QueueItem{{ID: "recent", Name: "Recent song"}}, nil
+	}}
+	m := newModel(context.Background(), catalog, config.Config{}, nil, nil, nil)
+	m.browse.recentsLoadErr = fmt.Errorf("stale load failure")
+	next, cmd := m.handleRecentsKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	got := next.(model)
+	if !got.browse.recentsLoading || got.browse.recentsLoadErr != nil {
+		t.Fatalf("refresh state: loading=%t error=%v", got.browse.recentsLoading, got.browse.recentsLoadErr)
+	}
+	if cmd == nil {
+		t.Fatal("refresh did not start a recents load")
+	}
+	msg, ok := cmd().(recentsLibraryMsg)
+	if !ok || msg.err != nil || len(msg.recentTracks) != 1 || msg.recentTracks[0].ID != "recent" {
+		t.Fatalf("refresh result = %#v, want one recent track", msg)
+	}
+}
+
 func TestPlaySingleTrackFreezesOutgoingDuration(t *testing.T) {
 	m := NewLoaderModel()
 	m.tuiCmdCh = make(chan librespot.TUICommand, 2)
@@ -53,7 +75,7 @@ func TestPlaySingleTrackFreezesOutgoingDuration(t *testing.T) {
 		TrackID: "spotify:track:aaa", TrackName: "A", ArtistName: "Artist",
 		DurationMS: 180000, AlbumImageURL: "cover-a",
 	}
-	next, _ := m.playSingleTrack("spotify:track:bbb", "", nil)
+	next, _ := m.playSingleTrack(tabPlayer, "spotify:track:bbb", "", nil)
 	got := next.(model)
 	if len(got.browse.sessionRecentTracks) != 1 {
 		t.Fatalf("outgoing track was not frozen: %#v", got.browse.sessionRecentTracks)
@@ -176,5 +198,53 @@ func TestRecentsLibraryCapsAtOneHundredTracks(t *testing.T) {
 	m.refreshRecentsList()
 	if len(m.browse.recentsTracks) != maxRecentsTracks {
 		t.Fatalf("recents capped at %d, got %d", maxRecentsTracks, len(m.browse.recentsTracks))
+	}
+}
+
+func TestRecentsPrintableSelectBindingPlaysUnfilteredAndTypesWhileFiltering(t *testing.T) {
+	setup := func() (model, chan librespot.TUICommand) {
+		m := NewLoaderModel()
+		cmdCh := make(chan librespot.TUICommand, 2)
+		m.tuiCmdCh = cmdCh
+		m.ui.width, m.ui.height = 100, 40
+		m.ui.activeTab = tabRecents
+		m.ui.keys.Select = key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "select"))
+		m.browse.recentsList.SetItems([]list.Item{
+			trackItem{item: spotify.QueueItem{ID: "recent-1", Name: "Zero"}},
+			trackItem{item: spotify.QueueItem{ID: "recent-2", Name: "Other"}},
+		})
+		m.browse.recentsList.Select(0)
+		m.syncBodySizes()
+		return m, cmdCh
+	}
+
+	unfiltered, cmdCh := setup()
+	next, _ := unfiltered.Update(tea.KeyPressMsg{Code: 'z', Text: "z"})
+	got := next.(model)
+	if !got.transport.transition.Pending() {
+		t.Fatal("printable rebound Select on unfiltered Recents did not start playback transition")
+	}
+	select {
+	case cmd := <-cmdCh:
+		if cmd.Kind != librespot.TUICommandPlayTrack || cmd.URI != "spotify:track:recent-1" {
+			t.Fatalf("unexpected command on unfiltered Recents Select: %#v", cmd)
+		}
+	default:
+		t.Fatal("printable rebound Select on unfiltered Recents did not send play command")
+	}
+
+	filtering, filterCmdCh := setup()
+	next, _ = filtering.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	filtering = next.(model)
+	next, _ = filtering.Update(tea.KeyPressMsg{Code: 'z', Text: "z"})
+	got = next.(model)
+	if got.transport.transition.Pending() {
+		t.Fatal("printable rebound Select while filtering Recents triggered playback")
+	}
+	if len(filterCmdCh) != 0 {
+		t.Fatalf("printable rebound Select while filtering Recents sent %d commands, want 0", len(filterCmdCh))
+	}
+	if got.browse.recentsList.FilterState() != list.Filtering || got.browse.recentsList.FilterValue() != "z" {
+		t.Fatalf("Recents filter = (%v, %q), want (Filtering, %q)", got.browse.recentsList.FilterState(), got.browse.recentsList.FilterValue(), "z")
 	}
 }

@@ -138,11 +138,9 @@ func (s *themeStyles) modalFrame(termW, termH int, title, hint, body string, wan
 		box = reassertBgLines(box, seq)
 	}
 
-	// Transparent mode keeps no whitespace background: painting the page
-	// would reclaim the whole frame.
-	wsBg := color.Color(s.colorPage)
-	if s.transparentFrame() {
-		wsBg = lipgloss.NoColor{}
+	wsStyle := lipgloss.NewStyle()
+	if !s.transparentFrame() && s.colorProfile > colorprofile.Ascii {
+		wsStyle = wsStyle.Background(s.colorScrim)
 	}
 	return lipgloss.Place(
 		termW,
@@ -150,8 +148,8 @@ func (s *themeStyles) modalFrame(termW, termH int, title, hint, body string, wan
 		lipgloss.Center,
 		lipgloss.Center,
 		box,
-		lipgloss.WithWhitespaceChars("░"),
-		lipgloss.WithWhitespaceStyle(lipgloss.NewStyle().Foreground(s.colorScrim).Background(wsBg)),
+		lipgloss.WithWhitespaceChars(" "),
+		lipgloss.WithWhitespaceStyle(wsStyle),
 	)
 }
 
@@ -258,8 +256,8 @@ func (s *themeStyles) swatchBar(swatches []themeSwatch) string {
 // ctrl+c (guaranteed quit) and enter/return (contextual, shared by
 // design) are exempt.
 func keyConflictActions(k keyMap) map[string]bool {
-	keysOf := make(map[string][]string, len(settingsKeyActions))
-	for _, entry := range settingsKeyActions {
+	keysOf := make(map[string][]string, len(actionRegistry))
+	for _, entry := range actionRegistry {
 		keys, ok := defaultKeysForAction(k, entry.action)
 		if !ok {
 			continue
@@ -297,7 +295,7 @@ func keyConflictActions(k keyMap) map[string]bool {
 // Registry order, so hints never reshuffle between frames.
 func sortedConflictActions(conflicts map[string]bool) []string {
 	out := make([]string, 0, len(conflicts))
-	for _, entry := range settingsKeyActions {
+	for _, entry := range actionRegistry {
 		if conflicts[entry.action] {
 			out = append(out, entry.action)
 		}

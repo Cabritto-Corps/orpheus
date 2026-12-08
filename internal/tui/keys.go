@@ -70,19 +70,6 @@ func newKeys() keyMap {
 	}
 }
 
-func (k keyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Tab, k.Select, k.PlayPause, k.Next, k.Prev, k.Shuffle, k.Loop, k.Filter, k.Search, k.ToggleHelp, k.Settings, k.Quit}
-}
-
-func (k keyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{
-		{k.Tab, k.Select, k.CloseModal, k.Refresh, k.Filter, k.Search},
-		{k.PlayPause, k.Next, k.Prev, k.Shuffle, k.Loop, k.VolUp, k.VolDown},
-		{k.QueueUp, k.QueueDown, k.QueueJump, k.QueueRemove, k.QueueMoveUp, k.QueueMoveDown},
-		{k.SeekBack, k.SeekFwd, k.ToggleHelp, k.Settings, k.Quit},
-	}
-}
-
 // actionRegistry is the single ordered source for every bindable action;
 // order defines help group and settings menu order.
 type actionMeta struct {
@@ -126,38 +113,18 @@ var actionRegistry = []actionMeta{
 	{"queue_move_down", "Queue", "move queue row down", "move row down", func(k keyMap) key.Binding { return k.QueueMoveDown }, func(m *keyMap, keys []string) { m.QueueMoveDown = overrideBinding(m.QueueMoveDown, keys) }},
 }
 
-var helpGroupsLayout = func() []struct {
-	title  string
-	action string
-	label  string
-} {
-	out := make([]struct {
-		title  string
-		action string
-		label  string
-	}, 0, len(actionRegistry))
-	for _, m := range actionRegistry {
-		out = append(out, struct {
-			title  string
-			action string
-			label  string
-		}{m.group, m.action, m.desc})
-	}
-	return out
-}()
-
 // Keys right-align at their column's edge and come from the live keyMap so rebinds reflect.
 func (m model) helpGroupLines(title string, labelWidth, colW int) []string {
 	lines := []string{m.styles.styleSectionLabel.Render(title)}
-	for _, g := range helpGroupsLayout {
-		if g.title != title {
+	for _, action := range actionRegistry {
+		if action.group != title {
 			continue
 		}
-		keys, ok := defaultKeysForAction(m.ui.keys, g.action)
+		keys, ok := defaultKeysForAction(m.ui.keys, action.action)
 		if !ok {
 			continue
 		}
-		lines = append(lines, m.styles.styleQueueTrack.Render(padCell(g.label, labelWidth))+
+		lines = append(lines, m.styles.styleQueueTrack.Render(padCell(action.desc, labelWidth))+
 			m.styles.styleTrackPopupTitle.Render(alignRight(shortKeyLabel(keys), max(0, colW-labelWidth))))
 	}
 	return lines
@@ -176,8 +143,8 @@ func helpGroupTitles() []string {
 func (m model) helpGroupedBody(contentW, availH int) string {
 	groups := helpGroupTitles()
 	labelWidth := 0
-	for _, g := range helpGroupsLayout {
-		lw := lipgloss.Width(g.label)
+	for _, action := range actionRegistry {
+		lw := lipgloss.Width(action.desc)
 		if lw > labelWidth {
 			labelWidth = lw
 		}

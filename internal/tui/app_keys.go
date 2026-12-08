@@ -41,6 +41,10 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if searchEditing {
 		return m.handleSearchKey(msg)
 	}
+	if !filtering && keyMatches(msg, k.CloseModal) && m.hasActiveErrorStrip() {
+		m.dismissActiveError()
+		return m, nil
+	}
 
 	switch {
 	case keyMatches(msg, k.Quit):
@@ -140,18 +144,17 @@ func (m *model) resetLibraryFilterOnEntry() {
 
 func (m model) handleRecentsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := m.ui.keys
-	if m.transport.transition.Pending() && !isPrintableKeyPress(msg) && keyMatches(msg, k.Select) {
-		return m, nil
+	filtering := m.browse.recentsList.FilterState() == list.Filtering
+	if !filtering && keyMatches(msg, k.Refresh) {
+		m.browse.recentsLoadErr = nil
+		cmd := m.loadRecentsLibraryCmd()
+		m.browse.recentsLoading = cmd != nil
+		return m, cmd
 	}
-	if m.browse.recentsList.FilterState() == list.Filtering {
-		if !isPrintableKeyPress(msg) && keyMatches(msg, k.Select) {
-			if selected, ok := m.browse.recentsList.SelectedItem().(trackItem); ok {
-				return m.playRecentSong(selected.item)
-			}
+	if keyMatches(msg, k.Select) && (!filtering || !isPrintableKeyPress(msg)) {
+		if m.transport.transition.Pending() {
+			return m, nil
 		}
-		return m.updateRecentsList(msg)
-	}
-	if keyMatches(msg, k.Select) {
 		if selected, ok := m.browse.recentsList.SelectedItem().(trackItem); ok {
 			return m.playRecentSong(selected.item)
 		}
@@ -187,11 +190,10 @@ func (m model) playRecentSong(track spotify.QueueItem) (tea.Model, tea.Cmd) {
 	if !strings.HasPrefix(uri, "spotify:") {
 		uri = "spotify:track:" + uri
 	}
-	next, cmd := m.playSingleTrack(uri, track.ImageURL, []librespot.PlaybackStateQueueEntry{
+	next, cmd := m.playSingleTrack(tabRecents, uri, track.ImageURL, []librespot.PlaybackStateQueueEntry{
 		{ID: track.ID, Name: track.Name, Artist: track.Artist, DurationMS: track.DurationMS, ImageURL: track.ImageURL},
 	})
 	played := next.(model)
-	played.ui.activeTab = tabRecents
 	return played, tea.Batch(cmd, played.kittyOverlayCmd())
 }
 
@@ -267,76 +269,32 @@ func (m *model) restoreRecentFilterSelection(l *list.Model) {
 }
 
 func (m model) handlePlaylistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	k := m.ui.keys
-	if m.browse.playlistList.FilterState() == list.Filtering {
-		if !isPrintableKeyPress(msg) && keyMatches(msg, k.Select) {
-			if sel, ok := m.browse.playlistList.SelectedItem().(playlistItem); ok {
-				return m.selectAndPlayPlaylist(sel)
-			}
-		}
-		prevURL := selectedImageURLFromList(m.browse.playlistList)
-		cmd := m.updateBrowseList(&m.browse.playlistList, msg)
-		nextURL := selectedImageURLFromList(m.browse.playlistList)
-		cmds := []tea.Cmd{cmd, m.scheduleNavDebounceCmd(), m.kittyOverlayCmd()}
-		if nextURL != "" && nextURL != prevURL {
-			cmds = append(cmds, m.loadImageCmd(nextURL, false))
-		}
-		return m, tea.Batch(cmds...)
-	}
-	if keyMatches(msg, k.PlayPause) {
-		if sel, ok := m.browse.playlistList.SelectedItem().(playlistItem); ok {
-			return m.openTrackPopup(sel)
-		}
-		return m, nil
-	}
-	switch {
-	case keyMatches(msg, k.Refresh):
-		m.browse.playlistsLoading = true
-		m.browse.albumsForbidden = false
-		m.browse.playlistsErr = nil
-		m.browse.playlistsRetryCount = 0
-		return m, m.loadPlaylistsCmd()
-
-	case keyMatches(msg, k.Select):
-		sel, ok := m.browse.playlistList.SelectedItem().(playlistItem)
-		if !ok {
-			return m, nil
-		}
-		return m.selectAndPlayPlaylist(sel)
-	}
-
-	prevURL := selectedImageURLFromList(m.browse.playlistList)
-	cmd := m.updateBrowseList(&m.browse.playlistList, msg)
-	nextURL := selectedImageURLFromList(m.browse.playlistList)
-	cmds := []tea.Cmd{cmd, m.scheduleNavDebounceCmd(), m.kittyOverlayCmd()}
-	if nextURL != "" && nextURL != prevURL {
-		cmds = append(cmds, m.loadImageCmd(nextURL, false))
-	}
-	return m, tea.Batch(cmds...)
+	return m.handleLibraryListKey(msg, tabPlaylists)
 }
 
 func (m model) handleAlbumKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	return m.handleLibraryListKey(msg, tabAlbums)
+}
+
+func (m *model) handleLibraryListKey(msg tea.KeyPressMsg, target tab) (tea.Model, tea.Cmd) {
+	library := &m.browse.playlistList
+	if target == tabAlbums {
+		library = &m.browse.albumList
+	}
 	k := m.ui.keys
-	if m.browse.albumList.FilterState() == list.Filtering {
+	if library.FilterState() == list.Filtering {
 		if !isPrintableKeyPress(msg) && keyMatches(msg, k.Select) {
-			if sel, ok := m.browse.albumList.SelectedItem().(playlistItem); ok {
+			if sel, ok := library.SelectedItem().(playlistItem); ok {
 				return m.selectAndPlayPlaylist(sel)
 			}
 		}
-		prevURL := selectedImageURLFromList(m.browse.albumList)
-		cmd := m.updateBrowseList(&m.browse.albumList, msg)
-		nextURL := selectedImageURLFromList(m.browse.albumList)
-		cmds := []tea.Cmd{cmd, m.scheduleNavDebounceCmd(), m.kittyOverlayCmd()}
-		if nextURL != "" && nextURL != prevURL {
-			cmds = append(cmds, m.loadImageCmd(nextURL, false))
-		}
-		return m, tea.Batch(cmds...)
+		return m.updateLibraryList(library, msg)
 	}
 	if keyMatches(msg, k.PlayPause) {
-		if sel, ok := m.browse.albumList.SelectedItem().(playlistItem); ok {
+		if sel, ok := library.SelectedItem().(playlistItem); ok {
 			return m.openTrackPopup(sel)
 		}
-		return m, nil
+		return *m, nil
 	}
 	switch {
 	case keyMatches(msg, k.Refresh):
@@ -344,23 +302,26 @@ func (m model) handleAlbumKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.browse.albumsForbidden = false
 		m.browse.playlistsErr = nil
 		m.browse.playlistsRetryCount = 0
-		return m, m.loadPlaylistsCmd()
+		return *m, m.loadPlaylistsCmd()
 	case keyMatches(msg, k.Select):
-		sel, ok := m.browse.albumList.SelectedItem().(playlistItem)
+		sel, ok := library.SelectedItem().(playlistItem)
 		if !ok {
-			return m, nil
+			return *m, nil
 		}
 		return m.selectAndPlayPlaylist(sel)
 	}
+	return m.updateLibraryList(library, msg)
+}
 
-	prevURL := selectedImageURLFromList(m.browse.albumList)
-	cmd := m.updateBrowseList(&m.browse.albumList, msg)
-	nextURL := selectedImageURLFromList(m.browse.albumList)
+func (m *model) updateLibraryList(library *list.Model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	prevURL := selectedImageURLFromList(*library)
+	cmd := m.updateBrowseList(library, msg)
+	nextURL := selectedImageURLFromList(*library)
 	cmds := []tea.Cmd{cmd, m.scheduleNavDebounceCmd(), m.kittyOverlayCmd()}
 	if nextURL != "" && nextURL != prevURL {
 		cmds = append(cmds, m.loadImageCmd(nextURL, false))
 	}
-	return m, tea.Batch(cmds...)
+	return *m, tea.Batch(cmds...)
 }
 
 // routeModalKey dispatches a key to the open dialog; quit-first already ran in handleKey.
@@ -447,7 +408,7 @@ func (m *model) handleQueueKey(msg tea.KeyPressMsg) tea.Cmd {
 	case keyMatches(msg, k.QueueMoveUp):
 		if cursor > 0 {
 			if q[cursor].Queued != q[cursor-1].Queued {
-				m.transport.playbackErr = errors.New("can't move across queue and context rows")
+				m.setPlaybackErr(errors.New("can't move across queue and context rows"), false)
 				return nil
 			}
 			return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandQueueReorder, QueueIndex: cursor, QueueTargetIndex: cursor - 1})
@@ -456,7 +417,7 @@ func (m *model) handleQueueKey(msg tea.KeyPressMsg) tea.Cmd {
 	case keyMatches(msg, k.QueueMoveDown):
 		if cursor < len(q)-1 {
 			if q[cursor].Queued != q[cursor+1].Queued {
-				m.transport.playbackErr = errors.New("can't move across queue and context rows")
+				m.setPlaybackErr(errors.New("can't move across queue and context rows"), false)
 				return nil
 			}
 			return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandQueueReorder, QueueIndex: cursor, QueueTargetIndex: cursor + 1})
@@ -653,7 +614,7 @@ func (m model) openTrackPopup(sel playlistItem) (tea.Model, tea.Cmd) {
 		default:
 			// Without a reply, a full backend queue would leave the popup on "Loading…" forever.
 			m.ui.trackPopupOpen = false
-			m.transport.playbackErr = errors.New("couldn't load tracks — player busy")
+			m.setPlaybackErr(errors.New("couldn't load tracks — player busy"), false)
 		}
 	} else {
 		m.ui.trackPopupItems = []spotify.QueueItem{}
@@ -680,7 +641,7 @@ func (m model) handleTrackPopupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		selection, selected, err := m.selectedTrackPopupOccurrence()
 		if err != nil {
 			m.ui.trackPopupOpen = false
-			m.transport.playbackErr = err
+			m.setPlaybackErr(err, false)
 			return m, m.kittyOverlayCmd()
 		}
 		if !selected {
@@ -726,22 +687,7 @@ func (m model) selectedTrackPopupOccurrence() (trackPopupSelection, bool, error)
 }
 
 func (m model) playFromTrack(selection trackPopupSelection) (tea.Model, tea.Cmd) {
-	m.ui.activeTab = tabPlayer
-	m.freezeSessionTrack(m.transport.status)
-	if m.transport.status != nil && m.transport.status.TrackID != "" {
-		m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(m.transport.status.TrackID)
-		m.transport.pendingContextFromAt = time.Now()
-	}
-	m.transport.queue = nil
-	m.transport.queueHasMore = false
-	m.transport.stableQueueLen = 0
-	if m.transport.status != nil {
-		m.transport.status.ProgressMS = 0
-		m.transport.status.DurationMS = 0
-	}
-	m.transport.interpolationSyncAt = time.Time{}
-	m.transport.interpolationProgressMS = 0
-	m.beginTransportTransition()
+	m.preparePlaybackTransition(tabPlayer)
 
 	trackID := selection.id
 
@@ -766,33 +712,34 @@ func (m model) playFromTrack(selection trackPopupSelection) (tea.Model, tea.Cmd)
 }
 
 func (m model) selectAndPlayPlaylist(sel playlistItem) (tea.Model, tea.Cmd) {
-	m.ui.activeTab = tabPlayer
-	m.transport.playbackErr = nil
+	m.preparePlaybackTransition(tabPlayer)
+	cmds := make([]tea.Cmd, 0, 2)
+	if m.tuiCmdCh != nil {
+		cmds = append(cmds, m.sendTUICommandOrRetry(librespot.TUICommand{
+			Kind: librespot.TUICommandPlayContext,
+			URI:  sel.summary.URI,
+		}))
+	}
+	cmds = append(cmds, m.loadImageCmd(sel.summary.ImageURL, true))
+	return m, tea.Batch(cmds...)
+}
+
+func (m *model) preparePlaybackTransition(targetTab tab) {
+	m.ui.activeTab = targetTab
+	m.setPlaybackErr(nil, false)
 	m.freezeSessionTrack(m.transport.status)
 	if m.transport.status != nil {
-		m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(m.transport.status.TrackID)
-		m.transport.pendingContextFromAt = time.Now()
+		if trackID := strings.TrimSpace(m.transport.status.TrackID); trackID != "" {
+			m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(trackID)
+			m.transport.pendingContextFromAt = time.Now()
+		}
+		m.transport.status.ProgressMS = 0
+		m.transport.status.DurationMS = 0
 	}
 	m.transport.queue = nil
 	m.transport.queueHasMore = false
 	m.transport.stableQueueLen = 0
-	if m.transport.status != nil {
-		m.transport.status.ProgressMS = 0
-		m.transport.status.DurationMS = 0
-	}
 	m.transport.interpolationSyncAt = time.Time{}
 	m.transport.interpolationProgressMS = 0
-	if m.tuiCmdCh != nil {
-		m.beginTransportTransition()
-		cmds := []tea.Cmd{
-			m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandPlayContext, URI: sel.summary.URI}),
-			m.loadImageCmd(sel.summary.ImageURL, true),
-		}
-		return m, tea.Batch(cmds...)
-	}
-	cmds := []tea.Cmd{
-		m.loadImageCmd(sel.summary.ImageURL, true),
-	}
 	m.beginTransportTransition()
-	return m, tea.Batch(cmds...)
 }

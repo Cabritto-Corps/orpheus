@@ -141,8 +141,8 @@ func TestTransparentModalKeepsChrome(t *testing.T) {
 	m.openSettings()
 	m.ui.settings.open = true
 	out := m.settingsModalView()
-	if !strings.Contains(out, "░") {
-		t.Fatal("transparent modal lost the dim backdrop")
+	if strings.Contains(out, "░") {
+		t.Fatal("transparent modal still uses stipple")
 	}
 	if !strings.Contains(out, "╭") && !strings.Contains(out, "┌") {
 		t.Fatal("transparent modal lost its border")

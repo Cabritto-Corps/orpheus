@@ -631,6 +631,38 @@ func TestHandleTickMsgPlayerTabQueuesCurrentAlbumImageRefresh(t *testing.T) {
 	}
 }
 
+func TestHandleTickMsgPlayerTabUsesPriorityFailCooldown(t *testing.T) {
+	m := NewLoaderModel()
+	m.ui.activeTab = tabPlayer
+	m.transport.status = &spotify.PlaybackStatus{AlbumImageURL: "player-u1"}
+	m.ui.playerCoverRefreshTick = 0
+	m.ui.imgs.mu.Lock()
+	m.ui.imgs.failedAt["player-u1"] = time.Now().Add(-(imageFetchPriorityFailCooldown + time.Second))
+	m.ui.imgs.mu.Unlock()
+
+	nextModel, _ := m.Update(tickMsg{})
+	got := nextModel.(model)
+	if !hasInflightURL(got.ui.imgs, "player-u1") || got.ui.playerCoverRefreshTick != 0 {
+		t.Fatalf("tick after priority cooldown did not queue priority retry (inflight=%t tick=%d)",
+			hasInflightURL(got.ui.imgs, "player-u1"), got.ui.playerCoverRefreshTick)
+	}
+
+	recent := NewLoaderModel()
+	recent.ui.activeTab = tabPlayer
+	recent.transport.status = &spotify.PlaybackStatus{AlbumImageURL: "player-u2"}
+	recent.ui.playerCoverRefreshTick = 0
+	recent.ui.imgs.mu.Lock()
+	recent.ui.imgs.failedAt["player-u2"] = time.Now().Add(-time.Second)
+	recent.ui.imgs.mu.Unlock()
+
+	nextModel, _ = recent.Update(tickMsg{})
+	got = nextModel.(model)
+	if hasInflightURL(got.ui.imgs, "player-u2") || got.ui.playerCoverRefreshTick != 1 {
+		t.Fatalf("tick inside priority cooldown unexpectedly queued retry (inflight=%t tick=%d)",
+			hasInflightURL(got.ui.imgs, "player-u2"), got.ui.playerCoverRefreshTick)
+	}
+}
+
 func TestCoverQueueDedupesAndDrains(t *testing.T) {
 	m := NewLoaderModel()
 	m.enqueueCoverURL("u1")
@@ -677,18 +709,18 @@ func TestImageCacheBeginLoadDedupesInflightAndCached(t *testing.T) {
 
 func TestImageCacheShouldQueueLoad(t *testing.T) {
 	cache := newImgCache()
-	if !cache.shouldQueueLoad("u1") {
+	if !cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected fresh URL to be queueable")
 	}
 	if !cache.beginLoad("u1") {
 		t.Fatal("expected beginLoad to start")
 	}
-	if cache.shouldQueueLoad("u1") {
+	if cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected inflight URL to be skipped")
 	}
 	cache.finishLoad("u1")
 	cache.setImage("u1", image.NewRGBA(image.Rect(0, 0, 2, 2)), 0, 0)
-	if cache.shouldQueueLoad("u1") {
+	if cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected cached URL to be skipped")
 	}
 }
@@ -702,10 +734,10 @@ func TestImageCacheShouldQueueLoadWhenKittyEncodedMissing(t *testing.T) {
 	delete(cache.encoded, "u1")
 	cache.mu.Unlock()
 
-	if !cache.shouldQueueLoad("u1") {
+	if !cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected kitty URL to be queueable when encoded payload is missing")
 	}
-	if !cache.shouldQueuePriorityLoad("u1") {
+	if !cache.shouldQueueLoadWithCooldown("u1", imageFetchPriorityFailCooldown) {
 		t.Fatal("expected kitty priority queue to include URLs missing encoded payload")
 	}
 }

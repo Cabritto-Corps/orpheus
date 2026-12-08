@@ -108,8 +108,8 @@ func TestSearchRowPreviewHierarchyAndRecentsPreview(t *testing.T) {
 		searchResultItem{result: spotify.SearchResultItem{ID: "t", Kind: "track", Name: "Song", Owner: "Singer", AlbumName: "Album", DurationMS: 180000}},
 	})
 	m.browse.search.list.Select(0)
-	if got := m.browse.search.list.SelectedItem().(searchResultItem).Description(); got != "Singer" {
-		t.Fatalf("track row description = %q, want artist only", got)
+	if got := m.browse.search.list.SelectedItem().(searchResultItem).Description(); got != "song • Singer" {
+		t.Fatalf("track row description = %q, want song and artist", got)
 	}
 	if view := m.browse.search.list.View(); !strings.Contains(view, "3:00") {
 		t.Fatalf("track row must carry the duration column: %q", view)

@@ -78,6 +78,7 @@ type transportModel struct {
 	onSongChange            string
 	lastPlayedID            string
 	playbackErr             error
+	playbackErrTerminal     bool
 	songChangeInFlight      *atomic.Bool
 }
 
@@ -285,22 +286,5 @@ type settingsModel struct {
 	restartRequiredCache     bool
 	saveErr                  string
 }
-
-var settingsKeyActions = func() []struct {
-	action string
-	label  string
-} {
-	out := make([]struct {
-		action string
-		label  string
-	}, 0, len(actionRegistry))
-	for _, m := range actionRegistry {
-		out = append(out, struct {
-			action string
-			label  string
-		}{m.action, m.label})
-	}
-	return out
-}()
 
 var settingsThemeOrder = themeRegistryNames()

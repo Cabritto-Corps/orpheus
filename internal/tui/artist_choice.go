@@ -6,11 +6,9 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	golibrespot "github.com/elxgy/go-librespot"
 
 	"orpheus/internal/librespot"
 	"orpheus/internal/spotify"
@@ -82,23 +80,7 @@ func (m model) handleArtistTracksMsg(msg artistTracksMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) playArtistTracks(artistURI, imageURL string, uris []string, seeds []librespot.PlaybackStateQueueEntry) (tea.Model, tea.Cmd) {
-	m.ui.activeTab = tabPlayer
-	m.transport.playbackErr = nil
-	m.freezeSessionTrack(m.transport.status)
-	if m.transport.status != nil {
-		m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(m.transport.status.TrackID)
-		m.transport.pendingContextFromAt = time.Now()
-	}
-	m.transport.queue = nil
-	m.transport.queueHasMore = false
-	m.transport.stableQueueLen = 0
-	if m.transport.status != nil {
-		m.transport.status.ProgressMS = 0
-		m.transport.status.DurationMS = 0
-	}
-	m.transport.interpolationSyncAt = time.Time{}
-	m.transport.interpolationProgressMS = 0
-	m.beginTransportTransition()
+	m.preparePlaybackTransition(tabPlayer)
 	cmd := librespot.TUICommand{Kind: librespot.TUICommandPlayTracks, URI: artistURI, URIs: uris, Seed: seeds}
 	return m, tea.Batch(m.sendTUICommandOrRetry(cmd), m.loadImageCmd(imageURL, true))
 }

@@ -176,7 +176,7 @@ func TestSettingsKeyCaptureRoundTrip(t *testing.T) {
 	if next.ui.settings.mode != settingsModeKeys {
 		t.Fatalf("enter on keybinds row should open the keys list, mode=%v", next.ui.settings.mode)
 	}
-	for _, entry := range settingsKeyActions {
+	for _, entry := range actionRegistry {
 		if entry.action == "play_pause" {
 			break
 		}
@@ -347,6 +347,25 @@ func TestSettingsRootRowsDriveMenu(t *testing.T) {
 	next = send(next, tea.KeyPressMsg{Code: tea.KeyDown})
 	if next.ui.settings.cursor != 0 {
 		t.Fatalf("down from last wrapped to %d, want 0", next.ui.settings.cursor)
+	}
+}
+
+func TestSettingsRestartNoticeIsQuietAndSeparate(t *testing.T) {
+	m, _, _, _ := newSettingsTestModel(t)
+	m.ui.width, m.ui.height = 100, 40
+	m.ui.settings.open = true
+	m.ui.settings.restartRequiredCrossfade = true
+	m.ui.settings.restartRequiredCache = true
+	view := m.settingsModalView()
+	notice := "Changes apply after restart"
+	if !strings.Contains(ansi.Strip(view), notice) {
+		t.Fatalf("settings root hides restart notice: %q", ansi.Strip(view))
+	}
+	if strings.Contains(ansi.Strip(view), "(restart)") {
+		t.Fatalf("settings values still repeat restart markers: %q", ansi.Strip(view))
+	}
+	if !strings.Contains(view, m.styles.styleModalHint.Render(notice)) {
+		t.Fatal("restart notice does not use the quiet modal hint style")
 	}
 }
 

@@ -91,26 +91,40 @@ type searchResultItem struct {
 }
 
 func (s searchResultItem) Title() string {
-	badge := strings.ToUpper(s.result.Kind)
-	if badge == "TRACK" {
-		badge = "SONG"
-	}
-	return "[" + badge + "] " + s.result.Name
+	return s.result.Name
 }
 
 func (s searchResultItem) FilterValue() string { return s.result.Name + " " + s.result.Owner }
 
 func (s searchResultItem) Description() string {
-	if s.result.Kind == "track" {
-		return s.result.Owner
-	}
-	if s.result.Kind == "artist" {
-		if len(s.result.Genres) > 0 {
-			return "artist • " + strings.Join(s.result.Genres[:min(2, len(s.result.Genres))], ", ")
+	var details []string
+	switch s.result.Kind {
+	case "track":
+		details = append(details, "song")
+		if owner := strings.TrimSpace(s.result.Owner); owner != "" {
+			details = append(details, owner)
 		}
-		return "artist"
+	case "album":
+		details = append(details, "album")
+		if owner := strings.TrimSpace(s.result.Owner); owner != "" {
+			details = append(details, owner)
+		}
+		if s.result.TrackCount > 0 {
+			tracks := "tracks"
+			if s.result.TrackCount == 1 {
+				tracks = "track"
+			}
+			details = append(details, fmt.Sprintf("%d %s", s.result.TrackCount, tracks))
+		}
+	case "artist":
+		details = append(details, "artist")
+		if len(s.result.Genres) > 0 {
+			details = append(details, strings.Join(s.result.Genres[:min(2, len(s.result.Genres))], ", "))
+		}
+	default:
+		return ""
 	}
-	return fmt.Sprintf("%s • %d tracks", s.result.Owner, s.result.TrackCount)
+	return strings.Join(details, " • ")
 }
 
 func (t trackItem) Title() string       { return t.item.Name }

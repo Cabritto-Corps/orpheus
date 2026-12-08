@@ -33,8 +33,9 @@ func TestTabBarCacheTracksCompactResize(t *testing.T) {
 		if len(lines) != height-1 {
 			t.Errorf("40x%d frame has %d rows, want %d plus reserved footer", height, len(lines), height-1)
 		}
-		if !strings.Contains(ansi.Strip(lines[len(lines)-1]), "paused") && !strings.Contains(ansi.Strip(lines[len(lines)-1]), "playing") {
-			t.Errorf("40x%d player scaffold is not on the final content row: %q", height, lines[len(lines)-1])
+		got, want := ansi.Strip(lines[len(lines)-1]), ansi.Strip(m.playerBarView())
+		if !strings.HasPrefix(got, want) || lipgloss.Width(got) != m.ui.width {
+			t.Errorf("40x%d player bar is not on the final content row: got %q, want prefix %q at width %d", height, got, want, m.ui.width)
 		}
 	}
 }
@@ -66,7 +67,7 @@ func TestPlaybackErrorLayoutResizesListsAndKitty(t *testing.T) {
 		next, cmd := m.Update(playerBackendMsg{err: errors.New("playback failed")})
 		m = next.(model)
 		layout := m.bodyLayout()
-		wantW, wantH, wantSearchH := m.ui.width-1, layout.bodyH-4, layout.bodyH-6
+		wantW, wantH, wantSearchH := m.ui.width-1, layout.bodyH-1, layout.bodyH-2
 		if layout.split {
 			wantW = layout.rightW - 1
 		}
@@ -95,11 +96,11 @@ func TestPlaybackErrorLayoutResizesListsAndKitty(t *testing.T) {
 func TestQueueGridPrioritizesTitleAtTightWidths(t *testing.T) {
 	styles := buildThemeStyles(themePresetState("default"))
 	for _, width := range []int{7, 8, 9, 40, 64} {
-		grid := queueGridFor(width)
+		grid := queueGridFor(width, false)
 		if width >= 40 && (grid.titleW < 12 || grid.artistW > grid.titleW) {
 			t.Errorf("width %d gives title=%d artist=%d; title should retain the primary width", width, grid.titleW, grid.artistW)
 		}
-		row := grid.row(styles, width, 1, "Track Title Has Enough Words", "Some Artist Name", 3721000, true)
+		row := grid.row(styles, width, 1, "Track Title Has Enough Words", "Some Artist Name", 3721000, true, false)
 		if got := lipgloss.Width(row); got != width {
 			t.Errorf("width %d queue row occupies %d cells", width, got)
 		}
@@ -108,11 +109,11 @@ func TestQueueGridPrioritizesTitleAtTightWidths(t *testing.T) {
 		}
 	}
 	m := guardModel(t, frameVariant{width: 64, height: 17, tab: tabPlayer, playing: true})
-	grid := queueGridFor(m.bodyLayout().rightW)
+	grid := queueGridFor(m.bodyLayout().rightW, false)
 	if grid.titleW < 12 {
 		t.Fatalf("64x17 split queue pane gives title only %d cells", grid.titleW)
 	}
-	row := grid.row(styles, m.bodyLayout().rightW, 1, "Track Title Has Enough Words", "Some Artist Name", 3721000, true)
+	row := grid.row(styles, m.bodyLayout().rightW, 1, "Track Title Has Enough Words", "Some Artist Name", 3721000, true, false)
 	if got, want := lipgloss.Width(row), m.bodyLayout().rightW; got != want {
 		t.Fatalf("64x17 queue row occupies %d cells in a %d-cell pane", got, want)
 	}
@@ -161,7 +162,7 @@ func TestKeybindsTableHasAsciiCursorMarker(t *testing.T) {
 	m.styles.colorProfile = colorprofile.Ascii
 	m.ui.settings.keysCursor = 0
 	view := strings.Split(ansi.Strip(m.settingsKeysTable(100, 20).View()), "\n")
-	selected := settingsKeyActions[0].label
+	selected := actionRegistry[0].label
 	selectedLine := ""
 	for _, line := range view {
 		if strings.Contains(line, selected) {
@@ -336,7 +337,7 @@ func TestCompactRetryHintUsesConfiguredRefreshKey(t *testing.T) {
 	m := guardModel(t, frameVariant{width: 40, height: 12, tab: tabPlaylists, empty: true})
 	m.ui.keys.Refresh = key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "refresh"))
 	m.browse.playlistsErr = errors.New("playlist failure")
-	if out := ansi.Strip(m.playlistBrowserPanel(40, m.bodyLayout().bodyH)); !strings.Contains(out, "press z to retry") {
+	if out := ansi.Strip(m.playlistBrowserPanel(40, m.bodyLayout().bodyH)); !strings.Contains(strings.ToLower(out), "press z to retry") {
 		t.Fatalf("compact retry hint ignored configured key: %q", out)
 	}
 }

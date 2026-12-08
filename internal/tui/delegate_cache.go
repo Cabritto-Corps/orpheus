@@ -185,7 +185,7 @@ func (d cachedDelegate) Render(w io.Writer, m list.Model, index int, item list.I
 			}
 		}
 		if si, isResult := item.(searchResultItem); isResult && si.result.Kind == "track" {
-			if line, ok := d.trackRow(m, index, si.result.Name, si.result.Owner, si.result.DurationMS); ok {
+			if line, ok := d.trackRow(m, index, si.Title(), si.Description(), si.result.DurationMS); ok {
 				fmt.Fprint(w, line)
 				return
 			}

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -97,6 +98,8 @@ func (m model) stableRecentSelection() (trackItem, bool) {
 // releases on the grace deadline instead).
 func (m model) startupPending() bool {
 	switch {
+	case m.transport.playbackErr != nil:
+		return false
 	case m.transport.playerConnecting:
 		return true
 	case !m.browse.librarySettled:
@@ -112,33 +115,20 @@ func (m model) startupPending() bool {
 
 func (m model) playlistsTabView() string {
 	layout := m.bodyLayout()
-	if !layout.split {
-		return m.playlistBrowserPanel(m.ui.width, layout.bodyH)
+	left := ""
+	if layout.split {
+		left = m.coverPreviewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
 	}
-	left := m.coverPreviewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
-	divider := m.styles.verticalDivider(layout.bodyH)
-	right := m.playlistBrowserPanel(layout.rightW, layout.bodyH)
-
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, divider, right)
+	return m.splitTabView(layout, left, m.playlistBrowserPanel(layout.rightWOrFull(m.ui.width), layout.bodyH))
 }
 
 func (m model) playlistBrowserPanel(w, h int) string {
-	if m.startupPending() {
-		return boundedPanel(w, h, m.styles.styleDimmed.Render(m.ui.spinner.View()+" "+startupText))
-	}
 	count := len(m.browse.playlistList.Items())
-	label := m.styles.styleSectionLabel.Render("Playlists")
-	countStr := m.styles.styleDimmed.Render(fmt.Sprintf("%d playlists", count))
-	labelLine := label + "\n" + countStr + "\n" + m.styles.sectionDivider(w-1)
+	countLine := m.styles.styleDimmed.Render(fmt.Sprintf("%d playlists", count))
 
 	var inner string
 	if m.browse.playlistsErr != nil && len(m.browse.playlistList.Items()) == 0 {
-		errStr := "failed to load: " + m.browse.playlistsErr.Error()
-		rateHint := ""
-		if hint, ok := spotify.RateLimitHint(m.browse.playlistsErr); ok {
-			rateHint = "\n" + m.styles.styleDimmed.Render(hint)
-		}
-		inner = m.styles.styleError.Render(truncate(errStr, w-2)) + rateHint + "\n" + m.styles.styleDimmed.Render(m.ui.keys.Refresh.Help().Key+" to retry")
+		inner = m.retryHint(w)
 	} else if m.startupPending() || (m.browse.playlistsLoading && len(m.browse.playlistList.Items()) == 0) {
 		// "No playlists yet" during load reads as data loss; keep spinning.
 		inner = m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
@@ -147,129 +137,128 @@ func (m model) playlistBrowserPanel(w, h int) string {
 	} else {
 		inner = m.browse.playlistList.View()
 	}
-	if m.browse.albumsForbidden {
-		inner += "\n" + m.styles.styleDimmed.Render("saved albums unavailable: re-run 'orpheus auth login' (needs user-library-read)")
-	}
+	return m.libraryBrowserPanel(w, h, countLine, inner)
+}
 
-	if m.bodyLayout().compact {
-		if m.browse.playlistsErr != nil && len(m.browse.playlistList.Items()) == 0 {
-			inner = m.styles.styleError.Render(truncate("failed to load — press "+m.ui.keys.Refresh.Help().Key+" to retry", w))
+func previewOwner(kind, owner string) string {
+	if kind == spotify.ContextKindAlbum {
+		return "album by " + owner
+	}
+	return "playlist by " + owner
+}
+
+func (m model) previewPanel(w, h, coverCols, coverRows int, imageURL string, metadata []string, empty string) string {
+	if m.startupPending() {
+		return boundedPanel(w, h, "")
+	}
+	cover := m.placeholderArt(coverCols, coverRows)
+	if imageURL != "" {
+		cover = m.coverOrPlaceholder(imageURL, coverCols, coverRows)
+	}
+	lines := []string{cover}
+	if len(metadata) == 0 {
+		lines = append(lines, m.styles.styleDimmed.Render(empty))
+	} else {
+		lines = append(lines, m.styles.stylePlaylistName.Render(truncate(metadata[0], max(1, w-2))))
+		for _, line := range metadata[1:] {
+			lines = append(lines, m.styles.stylePlaylistOwner.Render(truncate(line, max(1, w-2))))
 		}
-		return boundedPanel(w, h, inner)
 	}
-
-	content := labelLine + "\n" + inner
-	return boundedPanel(w, h, content)
+	return boundedPanel(w, h, lipgloss.JoinVertical(lipgloss.Left, lines...))
 }
 
 func (m model) coverPreviewPanel(w, h, coverCols, coverRows int) string {
-	label := m.styles.styleSectionLabel.Render("Preview")
-	labelLine := label + "\n" + m.styles.sectionDivider(w)
-	innerW := w - 2
+	playlist, ok := m.stablePlaylistSelection()
+	if !ok {
+		return m.previewPanel(w, h, coverCols, coverRows, "", nil, "select an item")
+	}
+	return m.previewPanel(w, h, coverCols, coverRows, playlist.summary.ImageURL,
+		[]string{playlist.summary.Name, previewOwner(playlist.summary.Kind, playlist.summary.Owner)}, "select an item")
+}
 
+func (m model) libraryBrowserPanel(w, h int, count, inner string) string {
 	if m.startupPending() {
-		content := labelLine
-		return boundedPanel(w, h, content)
+		return boundedPanel(w, h, m.styles.styleDimmed.Render(m.ui.spinner.View()+" "+startupText))
 	}
-
-	var coverStr string
-	pl, plOk := m.stablePlaylistSelection()
-	if plOk && pl.summary.ImageURL != "" {
-		coverStr = m.coverOrPlaceholder(pl.summary.ImageURL, coverCols, coverRows)
-	} else {
-		coverStr = m.placeholderArt(coverCols, coverRows)
+	if m.bodyLayout().compact {
+		return boundedPanel(w, h, inner)
 	}
+	return boundedPanel(w, h, count+"\n"+inner)
+}
 
-	meta := ""
-	if plOk {
-		ownerLine := truncate("playlist by "+pl.summary.Owner, innerW)
-		if pl.summary.Kind == spotify.ContextKindAlbum {
-			ownerLine = truncate("album by "+pl.summary.Owner, innerW)
-		}
-		meta = "\n" +
-			m.styles.stylePlaylistName.Render(truncate(pl.summary.Name, innerW)) + "\n" +
-			m.styles.stylePlaylistOwner.Render(ownerLine)
-	} else {
-		meta = "\n" + m.styles.styleDimmed.Render("select an item")
+func (l bodyLayout) rightWOrFull(width int) int {
+	if l.split {
+		return l.rightW
 	}
+	return width
+}
 
-	content := labelLine + "\n" + coverStr + meta
-	return boundedPanel(w, h, content)
+func (m model) splitTabView(layout bodyLayout, left, right string) string {
+	if !layout.split {
+		return right
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, left, m.styles.verticalDivider(layout.bodyH), right)
 }
 
 func (m model) playbackScreenView() string {
 	layout := m.bodyLayout()
-	if !layout.split {
-		return m.queuePanel(m.ui.width, layout.bodyH)
+	left := ""
+	if layout.split {
+		left = m.albumCoverPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
 	}
-	left := m.albumCoverPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
-	divider := m.styles.verticalDivider(layout.bodyH)
-	right := m.queuePanel(layout.rightW, layout.bodyH)
-
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, divider, right)
+	return m.splitTabView(layout, left, m.queuePanel(layout.rightWOrFull(m.ui.width), layout.bodyH))
 }
 
 func (m model) albumsTabView() string {
 	layout := m.bodyLayout()
-	if !layout.split {
-		return m.albumBrowserPanel(m.ui.width, layout.bodyH)
+	left := ""
+	if layout.split {
+		selected, ok := m.stableAlbumSelection()
+		if ok {
+			left = m.previewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows,
+				selected.summary.ImageURL, []string{selected.summary.Name, previewOwner(selected.summary.Kind, selected.summary.Owner)}, "select an album")
+		} else {
+			left = m.previewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows, "", nil, "select an album")
+		}
 	}
-	left := m.albumPreviewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
-	divider := m.styles.verticalDivider(layout.bodyH)
-	right := m.albumBrowserPanel(layout.rightW, layout.bodyH)
-
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, divider, right)
+	return m.splitTabView(layout, left, m.albumBrowserPanel(layout.rightWOrFull(m.ui.width), layout.bodyH))
 }
 
 func (m model) searchTabView() string {
 	layout := m.bodyLayout()
-	if !layout.split {
-		return m.searchBrowserPanel(m.ui.width, layout.bodyH)
+	left := ""
+	if layout.split {
+		left = m.searchPreviewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
 	}
-	left := m.searchPreviewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
-	divider := m.styles.verticalDivider(layout.bodyH)
-	right := m.searchBrowserPanel(layout.rightW, layout.bodyH)
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, divider, right)
+	return m.splitTabView(layout, left, m.searchBrowserPanel(layout.rightWOrFull(m.ui.width), layout.bodyH))
+}
+
+func (m model) retryHint(w int) string {
+	return m.styles.styleDimmed.Render(truncate("Press "+m.ui.keys.Refresh.Help().Key+" to retry", max(1, w)))
 }
 
 func (m model) recentsTabView() string {
 	layout := m.bodyLayout()
-	if !layout.split {
-		w := m.ui.width
-		if m.startupPending() {
-			return boundedPanel(w, layout.bodyH, m.styles.styleDimmed.Render(m.ui.spinner.View()+" "+startupText))
-		}
-		if layout.compact {
-			return boundedPanel(w, layout.bodyH, m.recentsListBody())
-		}
-		label := m.styles.styleSectionLabel.Render("Recents")
-		count := m.recentsCountLabel()
-		return boundedPanel(w, layout.bodyH, label+"\n"+count+"\n"+m.styles.sectionDivider(w-1)+"\n"+m.recentsListBody())
+	left := ""
+	if layout.split {
+		left = m.recentsPreviewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
 	}
-	left := m.recentsPreviewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
-	divider := m.styles.verticalDivider(layout.bodyH)
-	w := layout.rightW
-	if m.startupPending() {
-		right := boundedPanel(w, layout.bodyH, m.recentsListBody())
-		return lipgloss.JoinHorizontal(lipgloss.Top, left, divider, right)
-	}
-	label := m.styles.styleSectionLabel.Render("Recents")
-	count := m.recentsCountLabel()
-	inner := m.recentsListBody()
-	if m.browse.recentsLoadErr != nil && !m.browse.recentsLoading {
-		inner += "\n" + m.styles.styleDimmed.Render("Some Spotify sources could not be loaded; re-run 'orpheus auth login' to refresh permissions")
-	}
-	right := boundedPanel(w, layout.bodyH, label+"\n"+count+"\n"+m.styles.sectionDivider(w-1)+"\n"+inner)
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, divider, right)
+	rightW := layout.rightWOrFull(m.ui.width)
+	inner := m.recentsListBody(rightW)
+	right := m.libraryBrowserPanel(rightW, layout.bodyH, m.recentsCountLabel(), inner)
+	return m.splitTabView(layout, left, right)
 }
 
-func (m model) recentsListBody() string {
+func (m model) recentsListBody(w int) string {
 	if m.startupPending() {
 		return m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
 	}
 	if len(m.browse.recentsList.Items()) == 0 {
 		if m.browse.recentsLoading {
 			return m.styles.styleDimmed.Render(m.ui.spinner.View() + " Loading recent tracks…")
+		}
+		if m.browse.recentsLoadErr != nil {
+			return m.retryHint(w)
 		}
 		return m.styles.styleDimmed.Render("No recent tracks")
 	}
@@ -284,34 +273,20 @@ func (m model) recentsCountLabel() string {
 	}
 	if m.browse.recentsLoading {
 		label += " • loading recent tracks…"
-	} else if m.browse.recentsLoadErr != nil {
-		label += " • some sources unavailable"
 	}
 	return m.styles.styleDimmed.Render(label)
 }
 
 func (m model) recentsPreviewPanel(w, h, coverCols, coverRows int) string {
-	label := m.styles.styleSectionLabel.Render("Preview")
-	content := label + "\n" + m.styles.sectionDivider(w)
-	if m.startupPending() {
-		return boundedPanel(w, h, content)
-	}
 	selected, ok := m.stableRecentSelection()
 	if !ok {
-		content += "\n" + m.placeholderArt(coverCols, coverRows) + "\n" + m.styles.styleDimmed.Render("your recent tracks")
-	} else {
-		cover := m.placeholderArt(coverCols, coverRows)
-		if selected.item.ImageURL != "" {
-			cover = m.coverOrPlaceholder(selected.item.ImageURL, coverCols, coverRows)
-		}
-		content += "\n" + cover + "\n" +
-			m.styles.stylePlaylistName.Render(truncate(selected.item.Name, max(1, w-2))) + "\n" +
-			m.styles.stylePlaylistOwner.Render(truncate(selected.item.Artist, max(1, w-2)))
-		if album := strings.TrimSpace(selected.item.Album); album != "" {
-			content += "\n" + m.styles.stylePlaylistOwner.Render(truncate(album, max(1, w-2)))
-		}
+		return m.previewPanel(w, h, coverCols, coverRows, "", nil, "your recent tracks")
 	}
-	return boundedPanel(w, h, content)
+	metadata := []string{selected.item.Name, selected.item.Artist}
+	if album := strings.TrimSpace(selected.item.Album); album != "" {
+		metadata = append(metadata, album)
+	}
+	return m.previewPanel(w, h, coverCols, coverRows, selected.item.ImageURL, metadata, "your recent tracks")
 }
 
 func (m model) searchBrowserPanel(w, h int) string {
@@ -319,13 +294,12 @@ func (m model) searchBrowserPanel(w, h int) string {
 		return boundedPanel(w, h, m.styles.styleDimmed.Render(m.ui.spinner.View()+" "+startupText))
 	}
 	s := m.browse.search
-	label := m.styles.styleSectionLabel.Render("Search")
 	status := "type at least 2 characters"
 	switch {
+	case s.err != nil:
+		status = " "
 	case s.loading && len(s.list.Items()) > 0:
 		status = "loading more…"
-	case s.err != nil:
-		status = "search failed — press " + m.ui.keys.Refresh.Help().Key + " to retry"
 	case len(s.list.Items()) > 0 && s.hasMore:
 		status = fmt.Sprintf("%d+ results", len(s.list.Items()))
 	case len(s.list.Items()) > 0:
@@ -334,12 +308,12 @@ func (m model) searchBrowserPanel(w, h int) string {
 		status = "no results"
 	}
 	status = truncate(status, max(1, w-2))
-	labelLine := label + "\n" + m.styles.styleDimmed.Render(status) + "\n" + m.styles.sectionDivider(w-1)
+	statusLine := m.styles.styleDimmed.Render(status)
 	inputLine := s.input.View()
 	var inner string
 	switch {
 	case s.err != nil && len(s.list.Items()) == 0:
-		inner = m.styles.styleError.Render(truncate(s.err.Error(), w-2))
+		inner = m.retryHint(w)
 	case len(s.list.Items()) == 0 && s.query == "":
 		inner = ""
 	case len(s.list.Items()) == 0 && !s.loading:
@@ -350,122 +324,74 @@ func (m model) searchBrowserPanel(w, h int) string {
 		inner = s.list.View()
 	}
 	if m.bodyLayout().compact {
-		content := inputLine + "\n" + inner
-		if len(s.list.Items()) == 0 {
-			content += "\n" + m.styles.styleDimmed.Render(status)
+		content := inputLine
+		if inner != "" {
+			content += "\n" + inner
+		}
+		if len(s.list.Items()) == 0 && s.err == nil {
+			content += "\n" + statusLine
 		}
 		return boundedPanel(w, h, content)
 	}
-	return boundedPanel(w, h, labelLine+"\n"+inputLine+"\n\n"+inner)
+	return boundedPanel(w, h, inputLine+"\n"+statusLine+"\n"+inner)
 }
 
 func (m model) searchPreviewPanel(w, h, coverCols, coverRows int) string {
-	labelLine := m.styles.styleSectionLabel.Render("Preview") + "\n" + m.styles.sectionDivider(w)
-	if m.startupPending() {
-		return boundedPanel(w, h, labelLine)
+	selected, ok := m.browse.search.list.SelectedItem().(searchResultItem)
+	if !ok {
+		return m.previewPanel(w, h, coverCols, coverRows, "", nil, "select a result")
 	}
-	cover := m.placeholderArt(coverCols, coverRows)
-	content := labelLine + "\n" + cover
-	if selected, ok := m.browse.search.list.SelectedItem().(searchResultItem); ok {
-		if selected.result.ImageURL != "" {
-			cover = m.coverOrPlaceholder(selected.result.ImageURL, coverCols, coverRows)
+	result := selected.result
+	metadata := []string{result.Name}
+	owner := strings.TrimSpace(result.Owner)
+	switch result.Kind {
+	case "album":
+		if result.TrackCount > 0 {
+			count := fmt.Sprintf("%d tracks", result.TrackCount)
+			if result.TrackCount == 1 {
+				count = "1 track"
+			}
+			if owner != "" {
+				owner += " • " + count
+			} else {
+				owner = count
+			}
 		}
-		lines := []string{labelLine, cover,
-			m.styles.stylePlaylistName.Render(truncate(selected.result.Name, max(1, w-2)))}
-		sub := strings.TrimSpace(selected.result.Owner)
-		if selected.result.Kind == "album" && selected.result.TrackCount > 0 {
-			sub += fmt.Sprintf(" • %d tracks", selected.result.TrackCount)
-		}
-		if selected.result.Kind == "artist" {
-			sub = strings.Join(selected.result.Genres, ", ")
-		}
-		if sub != "" {
-			lines = append(lines, m.styles.stylePlaylistOwner.Render(truncate(sub, max(1, w-2))))
-		}
-		if album := strings.TrimSpace(selected.result.AlbumName); selected.result.Kind == "track" && album != "" {
-			lines = append(lines, m.styles.stylePlaylistOwner.Render(truncate(album, max(1, w-2))))
-		}
-		content = lipgloss.JoinVertical(lipgloss.Left, lines...)
+	case "artist":
+		owner = strings.Join(result.Genres, ", ")
 	}
-	return boundedPanel(w, h, content)
+	if owner != "" {
+		metadata = append(metadata, owner)
+	}
+	if album := strings.TrimSpace(result.AlbumName); result.Kind == "track" && album != "" {
+		metadata = append(metadata, album)
+	}
+	return m.previewPanel(w, h, coverCols, coverRows, result.ImageURL, metadata, "select a result")
 }
 
 func (m model) albumBrowserPanel(w, h int) string {
-	if m.startupPending() {
-		return boundedPanel(w, h, m.styles.styleDimmed.Render(m.ui.spinner.View()+" "+startupText))
-	}
 	count := len(m.browse.albumList.Items())
-	label := m.styles.styleSectionLabel.Render("Albums")
 	countStr := m.styles.styleDimmed.Render(fmt.Sprintf("%d albums", count))
-	labelLine := label + "\n" + countStr + "\n" + m.styles.sectionDivider(w-1)
 
 	var inner string
 	if m.browse.playlistsErr != nil && len(m.browse.albumList.Items()) == 0 {
-		errStr := "failed to load: " + m.browse.playlistsErr.Error()
-		rateHint := ""
-		if hint, ok := spotify.RateLimitHint(m.browse.playlistsErr); ok {
-			rateHint = "\n" + m.styles.styleDimmed.Render(hint)
-		}
-		inner = m.styles.styleError.Render(truncate(errStr, w-2)) + rateHint + "\n" + m.styles.styleDimmed.Render(m.ui.keys.Refresh.Help().Key+" to retry")
+		inner = m.retryHint(w)
 	} else if m.startupPending() || (m.browse.playlistsLoading && len(m.browse.albumList.Items()) == 0) {
 		inner = m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
 	} else if m.browse.albumsForbidden && len(m.browse.albumList.Items()) == 0 {
-		inner = m.styles.styleDimmed.Render("saved albums unavailable — re-run 'orpheus auth login' (needs user-library-read)")
+		inner = m.styles.styleDimmed.Render("No saved albums available")
 	} else if len(m.browse.albumList.Items()) == 0 {
 		inner = m.styles.styleDimmed.Render("No saved albums yet — press " + m.ui.keys.Refresh.Help().Key + " to refresh")
 	} else {
 		inner = m.browse.albumList.View()
 	}
 
-	content := labelLine + "\n" + inner
-	if m.bodyLayout().compact {
-		if m.browse.playlistsErr != nil && len(m.browse.albumList.Items()) == 0 {
-			inner = m.styles.styleError.Render(truncate("failed to load — press "+m.ui.keys.Refresh.Help().Key+" to retry", w))
-		}
-		return boundedPanel(w, h, inner)
-	}
-	return boundedPanel(w, h, content)
-}
-
-func (m model) albumPreviewPanel(w, h, coverCols, coverRows int) string {
-	label := m.styles.styleSectionLabel.Render("Preview")
-	labelLine := label + "\n" + m.styles.sectionDivider(w)
-	innerW := w - 2
-
-	if m.startupPending() {
-		content := labelLine
-		return boundedPanel(w, h, content)
-	}
-
-	var coverStr string
-	al, alOk := m.stableAlbumSelection()
-	if alOk && al.summary.ImageURL != "" {
-		coverStr = m.coverOrPlaceholder(al.summary.ImageURL, coverCols, coverRows)
-	} else {
-		coverStr = m.placeholderArt(coverCols, coverRows)
-	}
-
-	meta := ""
-	if alOk {
-		meta = "\n" +
-			m.styles.stylePlaylistName.Render(truncate(al.summary.Name, innerW)) + "\n" +
-			m.styles.stylePlaylistOwner.Render(truncate("album by "+al.summary.Owner, innerW))
-	} else {
-		meta = "\n" + m.styles.styleDimmed.Render("select an album")
-	}
-
-	content := labelLine + "\n" + coverStr + meta
-	return boundedPanel(w, h, content)
+	return m.libraryBrowserPanel(w, h, countStr, inner)
 }
 
 func (m model) albumCoverPanel(w, h, coverCols, coverRows int) string {
-	label := m.styles.styleSectionLabel.Render("Now Playing")
-	labelLine := label + "\n" + m.styles.sectionDivider(w-1)
-	innerW := w - 2
-
 	if m.startupPending() {
-		content := labelLine
-		return boundedPanel(w, h, content)
+		return boundedPanel(w, h, "")
 	}
 
 	var coverStr string
@@ -475,51 +401,31 @@ func (m model) albumCoverPanel(w, h, coverCols, coverRows int) string {
 		coverStr = m.placeholderArt(coverCols, coverRows)
 	}
 
-	var meta string
-	if m.transport.status != nil {
-		trackName := m.transport.status.TrackName
-		artistName := m.transport.status.ArtistName
-		albumName := m.transport.status.AlbumName
-		if trackName == "" {
-			trackName = "Unknown track"
-		}
-		if artistName == "" {
-			artistName = "-"
-		}
-		meta = "\n" +
-			m.styles.styleTrackName.Render(truncate(trackName, innerW)) + "\n" +
-			m.styles.styleArtistName.Render(truncate(artistName, innerW))
-		if albumName != "" {
-			meta += "\n" + m.styles.styleAlbumName.Render(truncate(albumName, innerW))
-		}
-	} else {
-		meta = "\n" + m.styles.styleDimmed.Render("nothing playing")
+	content := coverStr
+	if m.transport.status == nil {
+		content += "\n" + m.styles.styleDimmed.Render("nothing playing")
 	}
-
-	content := labelLine + "\n" + coverStr + meta
 	return boundedPanel(w, h, content)
 }
 
 func (m model) queuePanel(w, h int) string {
 	if m.startupPending() {
-		return boundedPanel(w, h, m.styles.styleDimmed.Render("  "+startupText))
+		return boundedPanel(w, h, m.styles.styleDimmed.Render(m.ui.spinner.View()+" "+startupText))
 	}
 	label := m.styles.styleSectionLabel.Render("Up Next")
-	divLine := m.styles.sectionDivider(w)
-
-	grid := queueGridFor(w)
+	displayQueue := m.visibleQueue()
+	hasQueued := slices.ContainsFunc(displayQueue, func(item spotify.QueueItem) bool { return item.Queued })
+	grid := queueGridFor(w, hasQueued)
 	colHeader := grid.header(m.styles)
 	colDivider := m.styles.sectionDivider(w)
 
 	compact := m.bodyLayout().compact
-	headerLines := 4
-	lines := []string{label, divLine, colHeader, colDivider}
+	headerLines := 3
+	lines := []string{label, colHeader, colDivider}
 	if compact {
 		headerLines = 1
 		lines = []string{fitCell(colHeader, w)}
 	}
-
-	displayQueue := m.visibleQueue()
 
 	statusLines := 0
 	if m.transport.status == nil {
@@ -540,15 +446,11 @@ func (m model) queuePanel(w, h int) string {
 		window, start := scrollRows(displayQueue, cursor, maxRows)
 		for i, q := range window {
 			qi := start + i
-			row := grid.row(m.styles, w, qi+1, q.Name, q.Artist, q.DurationMS, qi == cursor)
+			row := grid.row(m.styles, w, qi+1, q.Name, q.Artist, q.DurationMS, qi == cursor, q.Queued)
 			lines = append(lines, row)
 		}
 
-		stableVisibleQueueLen := m.transport.stableQueueLen
-		if hidCurrent := len(m.transport.queue) > 0 && len(displayQueue) == len(m.transport.queue)-1; hidCurrent && stableVisibleQueueLen > 0 {
-			stableVisibleQueueLen--
-		}
-		notVisible := max(0, max(stableVisibleQueueLen, len(displayQueue))-(start+len(window)))
+		notVisible := max(0, max(m.transport.stableQueueLen, len(displayQueue))-(start+len(window)))
 		if (notVisible > 0 || m.transport.queueHasMore) && len(lines) < h {
 			marker := "+ more"
 			if notVisible > 0 && !m.transport.queueHasMore {
@@ -648,16 +550,20 @@ func (m model) placeholderArt(cols, rows int) string {
 type queueGrid struct {
 	width   int
 	lead    int
+	queuedW int
 	idxW    int
 	titleW  int
 	artistW int
 	durW    int
 }
 
-func queueGridFor(w int) queueGrid {
+func queueGridFor(w int, hasQueued bool) queueGrid {
 	g := queueGrid{width: w, lead: 1}
+	if hasQueued && w >= 4 {
+		g.queuedW = 1
+	}
 	if w <= 9 {
-		g.titleW = max(1, w-g.lead)
+		g.titleW = max(1, w-g.lead-g.queuedW)
 		return g
 	}
 	if w >= 10 {
@@ -668,7 +574,7 @@ func queueGridFor(w int) queueGrid {
 	}
 	const titleFloor = 12
 	used := func() int {
-		n := g.lead
+		n := g.lead + g.queuedW
 		if g.idxW > 0 {
 			n += g.idxW + 1
 		}
@@ -701,7 +607,7 @@ func queueGridFor(w int) queueGrid {
 
 func (g queueGrid) header(s *themeStyles) string {
 	var b strings.Builder
-	b.WriteString(strings.Repeat(" ", g.lead))
+	b.WriteString(strings.Repeat(" ", g.lead+g.queuedW))
 	if g.idxW > 0 {
 		b.WriteString(strings.Repeat(" ", g.idxW+1))
 	}
@@ -717,7 +623,7 @@ func (g queueGrid) header(s *themeStyles) string {
 
 // One style owns the whole padded row: nested styled fragments break
 // background painting.
-func (g queueGrid) row(s *themeStyles, w, num int, title, artist string, durMS int, selected bool) string {
+func (g queueGrid) row(s *themeStyles, w, num int, title, artist string, durMS int, selected, queued bool) string {
 	name := truncate(title, g.titleW)
 	artist = truncate(artist, g.artistW)
 	dur := ""
@@ -736,6 +642,13 @@ func (g queueGrid) row(s *themeStyles, w, num int, title, artist string, durMS i
 		lead = mark + strings.Repeat(" ", max(0, g.lead-1))
 	}
 	b.WriteString(lead)
+	if g.queuedW > 0 {
+		if queued {
+			b.WriteByte('+')
+		} else {
+			b.WriteByte(' ')
+		}
+	}
 	if g.idxW > 0 {
 		b.WriteString(alignRight(fmt.Sprintf("%d.", num), g.idxW))
 		b.WriteString(" ")

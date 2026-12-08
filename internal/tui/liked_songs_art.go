@@ -133,7 +133,7 @@ func lerp4(tl, tr, bl, br uint8, tx, ty float64) uint8 {
 	return uint8(v)
 }
 
-const likedSongsArtSize = 600
+const likedSongsArtSize = 512
 
 func (m *model) preloadLikedSongsArt(corners [4]color.NRGBA) {
 	if m.ui.imgs == nil {

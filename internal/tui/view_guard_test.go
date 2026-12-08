@@ -296,7 +296,7 @@ func TestSplitBreakpointAndCoverBudgetSharedByEveryTab(t *testing.T) {
 				t.Errorf("%s %dx%d has unusable split budget: %+v", tabName(tb), size.width, size.height, layout)
 			}
 			cover := m.coverArt(layout.coverCols, layout.coverRows)
-			wantRow := layout.bodyStartRow1Based + 2
+			wantRow := layout.bodyStartRow1Based
 			if cover.framed {
 				wantRow++
 			}

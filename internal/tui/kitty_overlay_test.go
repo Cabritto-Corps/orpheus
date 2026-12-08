@@ -30,7 +30,7 @@ func TestCoverArtDerivesSingleRect(t *testing.T) {
 	if rect.cols != 28 || rect.rows != 13 {
 		t.Fatalf("expected inset dims 28x13, got %dx%d", rect.cols, rect.rows)
 	}
-	if rect.row != bodyStartRow1Based+2+1 || rect.col != 2 {
+	if rect.row != bodyStartRow1Based+1 || rect.col != 2 {
 		t.Fatalf("expected framed anchor one cell inside the cell origin, got (%d,%d)", rect.row, rect.col)
 	}
 
@@ -38,7 +38,7 @@ func TestCoverArtDerivesSingleRect(t *testing.T) {
 	if rect.framed {
 		t.Fatal("expected 4x2 cell to skip the frame")
 	}
-	if rect.cols != 4 || rect.rows != 2 || rect.row != bodyStartRow1Based+2 || rect.col != 1 {
+	if rect.cols != 4 || rect.rows != 2 || rect.row != bodyStartRow1Based || rect.col != 1 {
 		t.Fatalf("expected unframed identity rect, got %+v", rect)
 	}
 
