@@ -143,7 +143,7 @@ func (m *model) maybeClearTransportTransition(next *spotify.PlaybackStatus) {
 		return
 	}
 	if event == transportEventStuck {
-		m.transport.playbackErr = errors.New("track didn't start — skip again")
+		m.setPlaybackErr(errors.New("track didn't start — skip again"), false)
 	}
 	m.syncExecutorState()
 }

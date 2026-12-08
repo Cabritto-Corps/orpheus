@@ -41,6 +41,10 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if searchEditing {
 		return m.handleSearchKey(msg)
 	}
+	if !filtering && keyMatches(msg, k.CloseModal) && m.hasActiveErrorStrip() {
+		m.dismissActiveError()
+		return m, nil
+	}
 
 	switch {
 	case keyMatches(msg, k.Quit):
@@ -404,7 +408,7 @@ func (m *model) handleQueueKey(msg tea.KeyPressMsg) tea.Cmd {
 	case keyMatches(msg, k.QueueMoveUp):
 		if cursor > 0 {
 			if q[cursor].Queued != q[cursor-1].Queued {
-				m.transport.playbackErr = errors.New("can't move across queue and context rows")
+				m.setPlaybackErr(errors.New("can't move across queue and context rows"), false)
 				return nil
 			}
 			return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandQueueReorder, QueueIndex: cursor, QueueTargetIndex: cursor - 1})
@@ -413,7 +417,7 @@ func (m *model) handleQueueKey(msg tea.KeyPressMsg) tea.Cmd {
 	case keyMatches(msg, k.QueueMoveDown):
 		if cursor < len(q)-1 {
 			if q[cursor].Queued != q[cursor+1].Queued {
-				m.transport.playbackErr = errors.New("can't move across queue and context rows")
+				m.setPlaybackErr(errors.New("can't move across queue and context rows"), false)
 				return nil
 			}
 			return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandQueueReorder, QueueIndex: cursor, QueueTargetIndex: cursor + 1})
@@ -610,7 +614,7 @@ func (m model) openTrackPopup(sel playlistItem) (tea.Model, tea.Cmd) {
 		default:
 			// Without a reply, a full backend queue would leave the popup on "Loading…" forever.
 			m.ui.trackPopupOpen = false
-			m.transport.playbackErr = errors.New("couldn't load tracks — player busy")
+			m.setPlaybackErr(errors.New("couldn't load tracks — player busy"), false)
 		}
 	} else {
 		m.ui.trackPopupItems = []spotify.QueueItem{}
@@ -637,7 +641,7 @@ func (m model) handleTrackPopupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		selection, selected, err := m.selectedTrackPopupOccurrence()
 		if err != nil {
 			m.ui.trackPopupOpen = false
-			m.transport.playbackErr = err
+			m.setPlaybackErr(err, false)
 			return m, m.kittyOverlayCmd()
 		}
 		if !selected {
@@ -726,7 +730,7 @@ func (m model) selectAndPlayPlaylist(sel playlistItem) (tea.Model, tea.Cmd) {
 
 func (m *model) preparePlaybackTransition(targetTab tab) {
 	m.ui.activeTab = targetTab
-	m.transport.playbackErr = nil
+	m.setPlaybackErr(nil, false)
 	m.freezeSessionTrack(m.transport.status)
 	if m.transport.status != nil {
 		if trackID := strings.TrimSpace(m.transport.status.TrackID); trackID != "" {

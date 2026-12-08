@@ -395,7 +395,7 @@ func (m model) handleTUICmdRetryMsg(msg tuiCmdRetryMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.left <= 1 {
 		// The command never reached the player: surface it instead of returning stale.
-		m.transport.playbackErr = errors.New("command could not be sent — player busy")
+		m.setPlaybackErr(errors.New("command could not be sent — player busy"), false)
 		m.transport.transition.Clear()
 		if msg.cmd.Kind == librespot.TUICommandQueueJump || msg.cmd.Kind == librespot.TUICommandPlayContextFromTrack || msg.cmd.Kind == librespot.TUICommandPlayContext {
 			m.transport.pendingContextFrom = ""
@@ -504,7 +504,7 @@ func (m *model) tickTrackPopupWait() tea.Cmd {
 		return nil
 	}
 	m.ui.trackPopupOpen = false
-	m.transport.playbackErr = errors.New("couldn't load tracks — timed out")
+	m.setPlaybackErr(errors.New("couldn't load tracks — timed out"), false)
 	return nil
 }
 

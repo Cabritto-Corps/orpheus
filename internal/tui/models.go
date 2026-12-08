@@ -78,6 +78,7 @@ type transportModel struct {
 	onSongChange            string
 	lastPlayedID            string
 	playbackErr             error
+	playbackErrTerminal     bool
 	songChangeInFlight      *atomic.Bool
 }
 

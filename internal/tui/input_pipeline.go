@@ -90,7 +90,7 @@ func (m *model) requeueFront(action playbackInputKind, prevRetries int) tea.Cmd 
 	retries := prevRetries + 1
 	if retries >= maxRequeueRetries {
 		// A queued transport key must not die silently when the player stays busy.
-		m.transport.playbackErr = errors.New("command could not be sent — player busy")
+		m.setPlaybackErr(errors.New("command could not be sent — player busy"), false)
 		return nil
 	}
 	if len(m.transport.inputQueue) >= maxInputQueueSize {
