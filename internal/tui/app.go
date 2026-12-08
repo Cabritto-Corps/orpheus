@@ -298,7 +298,7 @@ func startProgram(ctx context.Context, catalog spotify.PlaylistCatalog, cfg conf
 	// session; restore on exit (the padding around the grid).
 	CaptureTerminalBG()
 	ApplyTerminalBG(m.styles.colorPage, m.styles.transparentFrame(), m.styles.colorProfile)
-	p := tea.NewProgram(m)
+	p := tea.NewProgram(m, tea.WithFilter(terminalDeliveryFilter))
 	handle := &ProgramHandle{Program: p, done: make(chan error, 1)}
 	if playbackStateCh != nil {
 		StartPlaybackStateListener(playbackStateCh, p.Send, ctx)

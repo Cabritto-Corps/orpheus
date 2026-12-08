@@ -121,8 +121,9 @@ func TestNavKeyEmitsKittySwapForPrefetchedCover(t *testing.T) {
 			if primed == nil {
 				t.Fatal("expected an initial cover emission")
 			}
-			if raw, ok := primed().(tea.RawMsg); !ok || !strings.Contains(fmt.Sprint(raw.Msg), markerU1) {
-				t.Fatalf("expected the primed emission to carry u1, got %v", primed())
+			primedMsg := runTerminalCommand(primed)
+			if raw, ok := primedMsg.(tea.RawMsg); !ok || !strings.Contains(fmt.Sprint(raw.Msg), markerU1) {
+				t.Fatalf("expected the primed emission to carry u1, got %v", primedMsg)
 			}
 
 			var next tea.Model
@@ -160,7 +161,8 @@ func batchEmitsRaw(cmd tea.Cmd, wants ...string) bool {
 	if cmd == nil {
 		return false
 	}
-	switch msg := cmd().(type) {
+	msg := cmd()
+	switch msg := msg.(type) {
 	case tea.BatchMsg:
 		for _, c := range msg {
 			if batchEmitsRaw(c, wants...) {
@@ -175,6 +177,16 @@ func batchEmitsRaw(cmd tea.Cmd, wants ...string) bool {
 			}
 		}
 		return true
+	default:
+		if raw, ok := terminalDeliveryFilter(nil, msg).(tea.RawMsg); ok {
+			s := fmt.Sprint(raw.Msg)
+			for _, w := range wants {
+				if !strings.Contains(s, w) {
+					return false
+				}
+			}
+			return true
+		}
 	}
 	return false
 }
@@ -358,9 +370,9 @@ func TestHandleImageLoadedMsgForCurrentPlayerCoverForcesKittyRedraw(t *testing.T
 	if cmd == nil {
 		t.Fatal("expected the forced redraw to ride the overlay command")
 	}
-	msg, ok := cmd().(tea.RawMsg)
+	msg, ok := runTerminalCommand(cmd).(tea.RawMsg)
 	if !ok {
-		t.Fatalf("expected tea.RawMsg, got %T", cmd())
+		t.Fatalf("expected tea.RawMsg, got %T", runTerminalCommand(cmd))
 	}
 	if !strings.Contains(fmt.Sprint(msg.Msg), "a=T") {
 		t.Fatalf("expected the overlay command to carry the redraw, got %q", fmt.Sprint(msg.Msg))
@@ -973,9 +985,9 @@ func TestKittyStyleSwitchToPixelatedPurgesShownImage(t *testing.T) {
 	if purge == nil {
 		t.Fatal("expected the pending purge command after the switch")
 	}
-	raw, ok := purge().(tea.RawMsg)
+	raw, ok := runTerminalCommand(purge).(tea.RawMsg)
 	if !ok {
-		t.Fatalf("expected tea.RawMsg, got %T", purge())
+		t.Fatalf("expected tea.RawMsg, got %T", runTerminalCommand(purge))
 	}
 	out := fmt.Sprint(raw.Msg)
 	if !strings.Contains(out, "a=d,d=I") || !strings.Contains(out, "i="+id) {
@@ -1016,9 +1028,9 @@ func TestKittyAutoFallbackPurgesShownImage(t *testing.T) {
 	if purge == nil {
 		t.Fatal("expected the pending purge command after the fallback")
 	}
-	raw, ok := purge().(tea.RawMsg)
+	raw, ok := runTerminalCommand(purge).(tea.RawMsg)
 	if !ok {
-		t.Fatalf("expected tea.RawMsg, got %T", purge())
+		t.Fatalf("expected tea.RawMsg, got %T", runTerminalCommand(purge))
 	}
 	if out := fmt.Sprint(raw.Msg); !strings.Contains(out, "a=d,d=I") || !strings.Contains(out, "i="+id) {
 		t.Fatalf("expected one data purge of image %s, got %q", id, out)
@@ -1029,8 +1041,8 @@ func TestKittyAutoFallbackPurgesShownImage(t *testing.T) {
 }
 
 func TestKittySwitchRoundTripPurgesEveryTransmittedImage(t *testing.T) {
-	// Every transmitted ID must appear in a d=I purge; the stranded purge
-	// rides ahead of the next transmit rather than dropping.
+	// Every transmitted ID must appear in a d=I purge; the replacement is
+	// placed before the stranded image is deleted.
 	t.Setenv("TMUX", "")
 	m := NewLoaderModel()
 	m.ui.width = 120
@@ -1068,10 +1080,10 @@ func TestKittySwitchRoundTripPurgesEveryTransmittedImage(t *testing.T) {
 		t.Fatalf("expected a fresh image ID after the reset, got reused %s", id1)
 	}
 	if !strings.Contains(second, "a=d,d=I") || !strings.Contains(second, "i="+id1) {
-		t.Fatalf("expected the stranded purge of image %s up front, got %q", id1, second)
+		t.Fatalf("expected the stranded purge of image %s, got %q", id1, second)
 	}
-	if strings.Index(second, "d=I") > strings.Index(second, "a=T") {
-		t.Fatalf("expected the purge to precede the new transmit, got %q", second)
+	if strings.Index(second, "a=T") > strings.Index(second, "i="+id1) {
+		t.Fatalf("expected the new image placement before the old image purge, got %q", second)
 	}
 
 	m.ui.settings.imageStyle = config.ImageStylePixelated

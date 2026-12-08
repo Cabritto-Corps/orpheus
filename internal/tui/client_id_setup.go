@@ -123,9 +123,18 @@ func (m model) clientIDSetupModalView() string {
 	}
 	contentW := max(12, w-modalContentInset)
 	uriLabel := "Redirect URI: "
+	copyURIRow := m.styles.modalRow("Copy URI", "r", false, w)
+	switch {
+	case m.ui.clientIDEditing:
+		copyURIRow = m.styles.styleDimmed.Render(fitCell("Editing Client ID", contentW))
+	case m.ui.clientIDSaving:
+		copyURIRow = m.styles.styleDimmed.Render(fitCell("Copy unavailable while saving", contentW))
+	case m.ui.clientIDComplete:
+		copyURIRow = m.styles.styleDimmed.Render(fitCell("Setup complete", contentW))
+	}
 	compactRows := []string{
 		fitCell(uriLabel+truncate(m.ui.config.RedirectURI, max(1, contentW-lipgloss.Width(uriLabel))), contentW),
-		m.styles.modalRow("Copy URI", "r", false, w),
+		copyURIRow,
 		fitCell("Client ID: "+field, contentW),
 		m.styles.modalRow("Save Client ID", "enter", false, w),
 	}

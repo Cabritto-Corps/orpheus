@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestClientIDPrintableCloseBindingRemainsTextWhileEditing(t *testing.T) {
@@ -28,5 +30,52 @@ func TestClientIDPrintableCloseBindingRemainsTextWhileEditing(t *testing.T) {
 	if !got.ui.clientIDSetupOpen || got.ui.clientIDEditing {
 		t.Fatalf("Escape should leave editing without closing required setup: open=%v editing=%v",
 			got.ui.clientIDSetupOpen, got.ui.clientIDEditing)
+	}
+}
+
+func TestCompactClientIDCopyShortcutMatchesAvailableAction(t *testing.T) {
+	states := []struct {
+		name string
+		set  func(*model)
+		want string
+		copy bool
+	}{
+		{name: "idle", want: "Copy URI", copy: true},
+		{name: "editing", set: func(m *model) { m.ui.clientIDEditing = true }, want: "Editing Client ID"},
+		{name: "saving", set: func(m *model) { m.ui.clientIDSaving = true }, want: "Copy unavailable while saving"},
+		{name: "complete", set: func(m *model) { m.ui.clientIDComplete = true }, want: "Setup complete"},
+	}
+	row := -1
+	for _, state := range states {
+		t.Run(state.name, func(t *testing.T) {
+			m := testListModel()
+			m.ui.width, m.ui.height = 40, 12
+			m.ui.clientIDSetupOpen = true
+			if state.set != nil {
+				state.set(&m)
+			}
+			lines := strings.Split(ansi.Strip(m.clientIDSetupModalView()), "\n")
+			found := -1
+			for i, line := range lines {
+				if strings.Contains(line, state.want) {
+					found = i
+					if state.copy && !strings.Contains(line, "r │") {
+						t.Fatalf("idle Copy URI row does not advertise its r binding: %q", line)
+					}
+					if !state.copy && strings.Contains(line, "r │") {
+						t.Fatalf("%s state advertises the unavailable r shortcut: %q", state.name, line)
+					}
+					break
+				}
+			}
+			if found < 0 {
+				t.Fatalf("modal did not show %q: %q", state.want, lines)
+			}
+			if row == -1 {
+				row = found
+			} else if found != row {
+				t.Fatalf("Copy URI status moved from row %d to row %d", row, found)
+			}
+		})
 	}
 }

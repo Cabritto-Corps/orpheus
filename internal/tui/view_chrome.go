@@ -348,11 +348,18 @@ func frameKittyBytes(out string) string {
 }
 
 func (m model) kittyOverlay() string {
-	frame := m.kittyCoverOverlayFrame()
-	if frame.content && m.ui.imgs != nil {
-		m.ui.imgs.markOverlayRendered(frame.imageID)
+	if m.ui.imgs == nil {
+		return ""
 	}
-	return frameKittyBytes(frame.bytes)
+	if !m.ui.imgs.queueOverlayFrame(m.kittyCoverOverlayFrame()) {
+		return ""
+	}
+	msg := terminalDeliveryFilter(nil, kittyOverlayWakeMsg{imgs: m.ui.imgs})
+	raw, ok := msg.(tea.RawMsg)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprint(raw.Msg)
 }
 
 // Suppression checks at delivery, not build: an emission built before a
@@ -367,13 +374,7 @@ func (m model) kittyOverlayCmd() tea.Cmd {
 	if !imgs.queueOverlayFrame(frame) {
 		return nil
 	}
-	return func() tea.Msg {
-		latest, ok := imgs.deliverLatestOverlayFrame()
-		if !ok {
-			return nil
-		}
-		return tea.Raw(frameKittyBytes(latest.bytes))()
-	}
+	return func() tea.Msg { return kittyOverlayWakeMsg{imgs: imgs} }
 }
 
 // ORPHEUS_KITTY_DUMP captures raw overlay bytes for a `cat` bisect;
@@ -412,32 +413,32 @@ func (m model) kittyCoverOverlayFrame() kittyOverlayFrame {
 	}
 	if tooSmallFrame(m.ui.width, m.ui.height) {
 		// The frame never laid out: clear any placement.
-		return m.kittyOverlayWithPendingPurge(clearKittyPreview(m.ui.imgs))
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 	if m.ui.imgs.protocolForRender() != imageProtocolKitty {
 		// The switch resets the slot without naming the shown image;
 		// its pending purge goes out once here, then silence.
-		return m.kittyOverlayWithPendingPurge("")
+		return m.kittyOverlayFrameForBytes("")
 	}
 	if m.modalKind() != modalNone {
 		// Image-scoped delete every live frame — never once-and-silent,
 		// so a missed delete or resurrected placement self-heals next
 		// frame. z=-1 sits under text as a bonus only; default-background
 		// cells may still show through.
-		return m.kittyOverlayWithPendingPurge(m.ui.imgs.hideOverlayWhileModal())
+		return m.kittyOverlayFrameForBytes(m.ui.imgs.hideOverlayWhileModal())
 	}
 	if m.startupPending() {
 		// Startup reveal: panels hold the connecting spinner, so no art may
 		// land yet. Pure deletes keep flowing so a stranded image self-heals.
-		return m.kittyOverlayWithPendingPurge(clearKittyPreview(m.ui.imgs))
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 	layout := m.bodyLayout()
 	if !layout.split {
-		return m.kittyOverlayWithPendingPurge(clearKittyPreview(m.ui.imgs))
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 	rect := m.coverArt(layout.coverCols, layout.coverRows)
 	if rect.empty() {
-		return m.kittyOverlayWithPendingPurge(clearKittyPreview(m.ui.imgs))
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 
 	var url, subjectID string
@@ -472,7 +473,7 @@ func (m model) kittyCoverOverlayFrame() kittyOverlayFrame {
 		}
 	}
 	if url == "" {
-		return m.kittyOverlayWithPendingPurge(clearKittyPreview(m.ui.imgs))
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 
 	encoded := m.ui.imgs.encodedFor(url)
@@ -480,9 +481,9 @@ func (m model) kittyCoverOverlayFrame() kittyOverlayFrame {
 		// Same surface still loading: hold the old cover — never blank.
 		// A tab switch is a different surface, so its stale art clears.
 		if m.ui.imgs.kittyShownTab() == m.ui.activeTab {
-			return m.kittyOverlayWithPendingPurge("")
+			return m.kittyOverlayFrameForBytes("")
 		}
-		return m.kittyOverlayWithPendingPurge(clearKittyPreview(m.ui.imgs))
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 
 	revision := uint64(0)
@@ -499,12 +500,8 @@ func (m model) kittyCoverOverlayFrame() kittyOverlayFrame {
 	return m.kittyTransmitNewCoverFrame(intent, rect, encoded)
 }
 
-func (m model) kittyOverlayWithPendingPurge(out string) kittyOverlayFrame {
-	var purge string
-	if id := m.ui.imgs.takePendingKittyPurge(); id != 0 {
-		purge = deleteKittyImageData(id)
-	}
-	return kittyOverlayFrame{bytes: purge + out, cleanup: purge}
+func (m model) kittyOverlayFrameForBytes(out string) kittyOverlayFrame {
+	return kittyOverlayFrame{bytes: out}
 }
 
 // Empty previews keep the cached image available for a fast restore, but
@@ -516,14 +513,10 @@ func clearKittyPreview(imgs *imgCache) string {
 	return imgs.hideOverlayForEmptyPreview()
 }
 
-// A pre-transmit pending purge rides along front: no stranded image
-// survives a rapid switch round trip.
+// The delivery filter appends a pending protocol-reset purge after this
+// frame, keeping replacement placement ahead of deletion.
 func (m model) kittyTransmitNewCoverFrame(intent overlayIntent, rect artRect, encoded string) kittyOverlayFrame {
 	emit, transmitID, displacedID := m.ui.imgs.commitOverlayIntent(intent)
-	purgePrefix := ""
-	if id := m.ui.imgs.takePendingKittyPurge(); id != 0 {
-		purgePrefix = deleteKittyImageData(id)
-	}
 	if !emit {
 		// Unchanged intent: the placement in the terminal is untouched (the
 		// renderer only rewrites changed cells), so re-placing would be pure
@@ -531,21 +524,21 @@ func (m model) kittyTransmitNewCoverFrame(intent overlayIntent, rect artRect, en
 		// shows as the art blinking at tick cadence. The one exception is a
 		// modal-close restore, which reneeds its erased placement.
 		if !m.ui.imgs.takePendingOverlayRestore() {
-			return kittyOverlayFrame{bytes: purgePrefix, cleanup: purgePrefix, preservePending: purgePrefix == ""}
+			return kittyOverlayFrame{preservePending: true}
 		}
-		return kittyOverlayFrame{bytes: purgePrefix + m.ui.imgs.frameOverlayPlacement(rect), cleanup: purgePrefix, imageID: transmitID, content: true}
+		return kittyOverlayFrame{bytes: m.ui.imgs.frameOverlayPlacement(rect), imageID: transmitID, content: true}
 	}
 	payload := buildKittyPayload(encoded, rect.cols, rect.rows, transmitID)
 	if payload == "" {
-		return kittyOverlayFrame{bytes: purgePrefix + deleteKittyImage(displacedID), cleanup: purgePrefix}
+		return kittyOverlayFrame{bytes: deleteKittyImage(displacedID)}
 	}
 	// The replacement lands fully placed before the displaced image
 	// drops: terminals can present mid-transmission, and a purge-first
 	// order would flash the gap. C=1 keeps the cursor where CUP put it;
 	// the hidden alt-screen cursor makes C=1-ignoring terminals harmless.
 	return kittyOverlayFrame{
-		bytes:   purgePrefix + fmt.Sprintf("\x1b[%d;%dH%s%s", rect.row, rect.col, payload, deleteKittyImageData(displacedID)),
-		cleanup: purgePrefix + deleteKittyImageData(displacedID),
+		bytes:   fmt.Sprintf("\x1b[%d;%dH%s%s", rect.row, rect.col, payload, deleteKittyImageData(displacedID)),
+		cleanup: deleteKittyImageData(displacedID),
 		imageID: transmitID,
 		content: true,
 	}
