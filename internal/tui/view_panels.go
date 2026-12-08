@@ -140,12 +140,12 @@ func (m model) playlistBrowserPanel(w, h int) string {
 		if hint, ok := spotify.RateLimitHint(m.browse.playlistsErr); ok {
 			rateHint = "\n" + m.styles.styleDimmed.Render(hint)
 		}
-		inner = m.styles.styleError.Render(truncate(errStr, w-2)) + rateHint + "\n" + m.styles.styleDimmed.Render("r to retry")
+		inner = m.styles.styleError.Render(truncate(errStr, w-2)) + rateHint + "\n" + m.styles.styleDimmed.Render(m.ui.keys.Refresh.Help().Key+" to retry")
 	} else if m.startupPending() || (m.browse.playlistsLoading && len(m.browse.playlistList.Items()) == 0) {
 		// "No playlists yet" during load reads as data loss; keep spinning.
 		inner = m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
 	} else if len(m.browse.playlistList.Items()) == 0 {
-		inner = m.styles.styleDimmed.Render("No playlists yet — press r to refresh")
+		inner = m.styles.styleDimmed.Render("No playlists yet — press " + m.ui.keys.Refresh.Help().Key + " to refresh")
 	} else {
 		inner = m.browse.playlistList.View()
 	}
@@ -155,13 +155,13 @@ func (m model) playlistBrowserPanel(w, h int) string {
 
 	if m.bodyLayout().compact {
 		if m.browse.playlistsErr != nil && len(m.browse.playlistList.Items()) == 0 {
-			inner = m.styles.styleError.Render(truncate("failed to load — press r to retry", w))
+			inner = m.styles.styleError.Render(truncate("failed to load — press "+m.ui.keys.Refresh.Help().Key+" to retry", w))
 		}
 		return boundedPanel(w, h, inner)
 	}
 
 	content := labelLine + "\n" + inner
-	return lipgloss.NewStyle().Width(w).MaxHeight(h).Render(content)
+	return boundedPanel(w, h, content)
 }
 
 func (m model) coverPreviewPanel(w, h, coverCols, coverRows int) string {
@@ -171,7 +171,7 @@ func (m model) coverPreviewPanel(w, h, coverCols, coverRows int) string {
 
 	if m.startupPending() {
 		content := labelLine
-		return lipgloss.NewStyle().Width(w).MaxHeight(h).Render(content)
+		return boundedPanel(w, h, content)
 	}
 
 	var coverStr string
@@ -196,7 +196,7 @@ func (m model) coverPreviewPanel(w, h, coverCols, coverRows int) string {
 	}
 
 	content := labelLine + "\n" + coverStr + meta
-	return lipgloss.NewStyle().Width(w).MaxHeight(h).Render(content)
+	return boundedPanel(w, h, content)
 }
 
 func (m model) playbackScreenView() string {
@@ -242,30 +242,36 @@ func (m model) recentsTabView() string {
 			return boundedPanel(w, layout.bodyH, m.styles.styleDimmed.Render(m.ui.spinner.View()+" "+startupText))
 		}
 		if layout.compact {
-			content := m.browse.recentsList.View()
-			if len(m.browse.recentsList.Items()) == 0 && !m.browse.recentsLoading {
-				content = m.styles.styleDimmed.Render("No recent tracks")
-			}
-			return boundedPanel(w, layout.bodyH, content)
+			return boundedPanel(w, layout.bodyH, m.recentsListBody())
 		}
 		label := m.styles.styleSectionLabel.Render("Recents")
 		count := m.recentsCountLabel()
-		return lipgloss.NewStyle().Width(w).MaxHeight(layout.bodyH).Render(label + "\n" + count + "\n" + m.styles.sectionDivider(w-1) + "\n" + m.browse.recentsList.View())
+		return boundedPanel(w, layout.bodyH, label+"\n"+count+"\n"+m.styles.sectionDivider(w-1)+"\n"+m.recentsListBody())
 	}
 	left := m.recentsPreviewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
 	divider := m.styles.verticalDivider(layout.bodyH)
 	w := layout.rightW
 	label := m.styles.styleSectionLabel.Render("Recents")
 	count := m.recentsCountLabel()
-	inner := m.browse.recentsList.View()
-	if len(m.browse.recentsList.Items()) == 0 {
-		inner = m.styles.styleDimmed.Render("No recent tracks")
-	}
+	inner := m.recentsListBody()
 	if m.browse.recentsLoadErr != nil && !m.browse.recentsLoading {
 		inner += "\n" + m.styles.styleDimmed.Render("Some Spotify sources could not be loaded; re-run 'orpheus auth login' to refresh permissions")
 	}
-	right := lipgloss.NewStyle().Width(w).MaxHeight(layout.bodyH).Render(label + "\n" + count + "\n" + m.styles.sectionDivider(w-1) + "\n" + inner)
+	right := boundedPanel(w, layout.bodyH, label+"\n"+count+"\n"+m.styles.sectionDivider(w-1)+"\n"+inner)
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, divider, right)
+}
+
+func (m model) recentsListBody() string {
+	if m.startupPending() {
+		return m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
+	}
+	if len(m.browse.recentsList.Items()) == 0 {
+		if m.browse.recentsLoading {
+			return m.styles.styleDimmed.Render(m.ui.spinner.View() + " Loading recent tracks…")
+		}
+		return m.styles.styleDimmed.Render("No recent tracks")
+	}
+	return m.browse.recentsList.View()
 }
 
 func (m model) recentsCountLabel() string {
@@ -303,7 +309,7 @@ func (m model) recentsPreviewPanel(w, h, coverCols, coverRows int) string {
 			content += "\n" + m.styles.stylePlaylistOwner.Render(truncate(album, max(1, w-2)))
 		}
 	}
-	return lipgloss.NewStyle().Width(w).MaxHeight(h).Render(content)
+	return boundedPanel(w, h, content)
 }
 
 func (m model) searchBrowserPanel(w, h int) string {
@@ -317,7 +323,7 @@ func (m model) searchBrowserPanel(w, h int) string {
 	case s.loading && len(s.list.Items()) > 0:
 		status = "loading more…"
 	case s.err != nil:
-		status = "search failed — press r to retry"
+		status = "search failed — press " + m.ui.keys.Refresh.Help().Key + " to retry"
 	case len(s.list.Items()) > 0 && s.hasMore:
 		status = fmt.Sprintf("%d+ results", len(s.list.Items()))
 	case len(s.list.Items()) > 0:
@@ -379,7 +385,7 @@ func (m model) searchPreviewPanel(w, h, coverCols, coverRows int) string {
 		}
 		content = lipgloss.JoinVertical(lipgloss.Left, lines...)
 	}
-	return lipgloss.NewStyle().Width(w).MaxHeight(h).Render(content)
+	return boundedPanel(w, h, content)
 }
 
 func (m model) albumBrowserPanel(w, h int) string {
@@ -398,7 +404,7 @@ func (m model) albumBrowserPanel(w, h int) string {
 		if hint, ok := spotify.RateLimitHint(m.browse.playlistsErr); ok {
 			rateHint = "\n" + m.styles.styleDimmed.Render(hint)
 		}
-		inner = m.styles.styleError.Render(truncate(errStr, w-2)) + rateHint + "\n" + m.styles.styleDimmed.Render("r to retry")
+		inner = m.styles.styleError.Render(truncate(errStr, w-2)) + rateHint + "\n" + m.styles.styleDimmed.Render(m.ui.keys.Refresh.Help().Key+" to retry")
 	} else if m.startupPending() || (m.browse.playlistsLoading && len(m.browse.albumList.Items()) == 0) {
 		inner = m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
 	} else if m.browse.albumsForbidden && len(m.browse.albumList.Items()) == 0 {
@@ -412,7 +418,7 @@ func (m model) albumBrowserPanel(w, h int) string {
 	content := labelLine + "\n" + inner
 	if m.bodyLayout().compact {
 		if m.browse.playlistsErr != nil && len(m.browse.albumList.Items()) == 0 {
-			inner = m.styles.styleError.Render(truncate("failed to load — press r to retry", w))
+			inner = m.styles.styleError.Render(truncate("failed to load — press "+m.ui.keys.Refresh.Help().Key+" to retry", w))
 		}
 		return boundedPanel(w, h, inner)
 	}
@@ -426,7 +432,7 @@ func (m model) albumPreviewPanel(w, h, coverCols, coverRows int) string {
 
 	if m.startupPending() {
 		content := labelLine
-		return lipgloss.NewStyle().Width(w).MaxHeight(h).Render(content)
+		return boundedPanel(w, h, content)
 	}
 
 	var coverStr string
@@ -447,7 +453,7 @@ func (m model) albumPreviewPanel(w, h, coverCols, coverRows int) string {
 	}
 
 	content := labelLine + "\n" + coverStr + meta
-	return lipgloss.NewStyle().Width(w).MaxHeight(h).Render(content)
+	return boundedPanel(w, h, content)
 }
 
 func (m model) albumCoverPanel(w, h, coverCols, coverRows int) string {
@@ -457,7 +463,7 @@ func (m model) albumCoverPanel(w, h, coverCols, coverRows int) string {
 
 	if m.startupPending() {
 		content := labelLine
-		return lipgloss.NewStyle().Width(w).MaxHeight(h).Render(content)
+		return boundedPanel(w, h, content)
 	}
 
 	var coverStr string
@@ -489,7 +495,7 @@ func (m model) albumCoverPanel(w, h, coverCols, coverRows int) string {
 	}
 
 	content := labelLine + "\n" + coverStr + meta
-	return lipgloss.NewStyle().Width(w).MaxHeight(h).Render(content)
+	return boundedPanel(w, h, content)
 }
 
 func (m model) queuePanel(w, h int) string {
@@ -525,6 +531,9 @@ func (m model) queuePanel(w, h int) string {
 		}
 	} else {
 		maxRows := max(0, h-headerLines-statusLines)
+		if (len(displayQueue) > maxRows || m.transport.queueHasMore) && maxRows > 1 {
+			maxRows--
+		}
 		cursor := min(m.transport.queueCursor, len(displayQueue)-1)
 		window, start := scrollRows(displayQueue, cursor, maxRows)
 		for i, q := range window {
@@ -537,7 +546,7 @@ func (m model) queuePanel(w, h int) string {
 		if hidCurrent := len(m.transport.queue) > 0 && len(displayQueue) == len(m.transport.queue)-1; hidCurrent && stableVisibleQueueLen > 0 {
 			stableVisibleQueueLen--
 		}
-		notVisible := max(0, stableVisibleQueueLen-(start+len(window)))
+		notVisible := max(0, max(stableVisibleQueueLen, len(displayQueue))-(start+len(window)))
 		if (notVisible > 0 || m.transport.queueHasMore) && len(lines) < h {
 			marker := "+ more"
 			if notVisible > 0 && !m.transport.queueHasMore {
@@ -555,7 +564,7 @@ func boundedPanel(w, h int, content string) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
-	return lipgloss.NewStyle().Width(w).MaxHeight(h).Render(content)
+	return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(content)
 }
 
 // Single artRect source: ANSI and kitty can never disagree; the protocol
@@ -575,6 +584,12 @@ func (m model) coverOrPlaceholder(url string, cols, rows int) string {
 		return m.placeholderArt(cols, rows)
 	}
 	if s, ok := m.ui.imgs.cover(url, rect.cols, rect.rows, m.styles.colorProfile); ok {
+		if s == "" {
+			if rect.framed {
+				return m.styles.coverFrameBox(cols, rows)
+			}
+			return m.blankArt(cols, rows)
+		}
 		if rect.framed {
 			return m.styles.coverFrameBoxWith(s, cols, rows)
 		}
@@ -649,36 +664,36 @@ func queueGridFor(w int) queueGrid {
 	if w >= 19 {
 		g.durW = 8
 	}
-	used := g.lead
-	if g.idxW > 0 {
-		used += g.idxW + 1
-	}
-	if g.durW > 0 {
-		used += g.durW + 1
-	}
-	if g.durW > 0 {
-		g.artistW = min(20, max(0, w-used-2-8))
-		if g.artistW < 8 {
-			g.artistW = 0
+	const titleFloor = 12
+	used := func() int {
+		n := g.lead
+		if g.idxW > 0 {
+			n += g.idxW + 1
 		}
+		if g.durW > 0 {
+			n += g.durW + 1
+		}
+		if g.artistW > 0 {
+			n += g.artistW + 2
+		}
+		return n
 	}
-	if g.artistW > 0 {
-		used += 2 + g.artistW
+	remaining := w - used()
+	artistW := min(20, remaining*2/5)
+	artistW = min(artistW, remaining-titleFloor-2)
+	if artistW >= 8 {
+		g.artistW = artistW
 	}
-	if g.idxW == 0 {
-		used++
-	}
-	g.titleW = max(4, w-used)
-	if g.titleW < 8 && g.artistW > 0 {
-		used -= 2 + g.artistW
+	if w-used() < titleFloor && g.artistW > 0 {
 		g.artistW = 0
-		g.titleW = max(4, w-used)
 	}
-	if g.titleW < 8 && g.durW > 0 {
-		used -= 1 + g.durW
+	if w-used() < titleFloor && g.durW > 0 {
 		g.durW = 0
-		g.titleW = max(4, w-used)
 	}
+	if w-used() < titleFloor && g.idxW > 0 {
+		g.idxW = 0
+	}
+	g.titleW = max(1, w-used())
 	return g
 }
 

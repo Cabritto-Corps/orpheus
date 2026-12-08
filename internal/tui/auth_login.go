@@ -47,7 +47,7 @@ func (m model) handleAuthLoginKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.Code == tea.KeyEscape || keyMatches(msg, m.ui.keys.CloseModal) {
 		m.ui.authLoginOpen = false
-		m.ui.authLoginNotice = "Press L to reopen the Spotify login dialog."
+		m.ui.authLoginNotice = "Press l to reopen the Spotify login dialog."
 		return m, nil
 	}
 	if keyMatches(msg, m.ui.keys.Select) || keyMatches(msg, key.NewBinding(key.WithKeys("o"))) {
@@ -86,7 +86,7 @@ func (m model) authLoginModalView() string {
 		body = lipgloss.JoinVertical(lipgloss.Left, body, "", m.styles.styleModalHint.Render(m.ui.authLoginNotice))
 	}
 	hint := m.styles.styleModalHint.Render("enter open · c copy · " + modalCloseHint(m.ui.keys.CloseModal))
-	modalH := max(6, m.ui.height-2)
+	modalH := contentSizedModalHeight(m.ui.width, m.ui.height, modalW, body)
 	return m.styles.modalFrame(
 		m.ui.width,
 		m.ui.height,

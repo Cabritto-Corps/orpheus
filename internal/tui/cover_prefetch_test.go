@@ -47,7 +47,12 @@ func prefetchProbeModel(tb testing.TB, exec loader.Executor) model {
 	m.ui.width, m.ui.height = 120, 40
 	m.browse.librarySettled = true
 	m.ui.activeTab = tabPlayer
-	m.ui.imgs = newImgCacheWithSelection("rendered", true, func(string) string { return "xterm-kitty" })
+	m.ui.imgs = newImgCacheWithSelection("rendered", true, func(key string) string {
+		if key == "TERM" {
+			return "xterm-kitty"
+		}
+		return ""
+	})
 	m.transport.status = &spotify.PlaybackStatus{
 		TrackID: "spotify:track:current", TrackName: "Current",
 		ArtistName: "Artist", AlbumImageURL: prefetchCurrentURL,

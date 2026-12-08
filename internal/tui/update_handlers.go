@@ -19,7 +19,26 @@ func (m model) handleWindowSizeMsg(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.ui.height = msg.Height
 
 	m.ui.imgs.invalidateCovers()
+	m.syncBodySizes()
 
+	if m.ui.helpOpen {
+		m.ensureHelpViewport()
+	}
+
+	if m.ui.trackPopupOpen {
+		_, listW, listH := popupModalSize(m.ui.width, m.ui.height)
+		m.ui.trackPopupList.SetSize(listW, listH)
+		m.ui.trackPopupWidth = listW - 4
+		m.retruncateTrackPopupTitles()
+	}
+
+	return m, tea.Batch(
+		m.loadVisiblePlaylistCoversCmd(),
+		m.loadSelectedSearchCoverCmd(),
+	)
+}
+
+func (m *model) syncBodySizes() {
 	layout := m.bodyLayout()
 	listInnerW := m.ui.width - 1
 	listInnerH := layout.bodyH - 4
@@ -41,23 +60,6 @@ func (m model) handleWindowSizeMsg(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.browse.search.list.SetSize(listInnerW, searchListH)
 	m.browse.search.input.SetWidth(max(10, listInnerW-18))
 	m.normalizeLibraryPagination()
-
-	if m.ui.helpOpen {
-		m.ensureHelpViewport()
-	}
-
-	if m.ui.trackPopupOpen {
-		_, listW, listH := popupModalSize(m.ui.width, m.ui.height)
-		m.ui.trackPopupList.SetSize(listW, listH)
-		m.ui.trackPopupWidth = listW - 4
-		m.retruncateTrackPopupTitles()
-	}
-
-	return m, tea.Batch(
-		m.loadVisiblePlaylistCoversCmd(),
-		m.loadSelectedSearchCoverCmd(),
-		m.kittyOverlayCmd(),
-	)
 }
 
 func (m model) nextTickInterval() time.Duration {

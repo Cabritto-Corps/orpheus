@@ -195,9 +195,6 @@ func (c *imgCache) frameOverlayPlacement(r artRect) string {
 		Quiet:           2,
 		DoNotMoveCursor: true,
 	}
-	// x/ansi only emits z for positive values; negative z (under text,
-	// per the kitty spec) rides as a literal so scrim text covers the
-	// image with no delete/restore dance around modals.
 	return out + kittyGraphicsPacket(nil, append(o.Options(), "z=-1")...)
 }
 

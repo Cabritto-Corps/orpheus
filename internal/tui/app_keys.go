@@ -65,6 +65,7 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if keyMatches(msg, k.Tab) {
 		if !filtering {
 			previousTab := m.ui.activeTab
+			var focusCmd tea.Cmd
 			switch m.ui.activeTab {
 			case tabPlaylists:
 				m.ui.activeTab = tabAlbums
@@ -72,7 +73,7 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.ui.activeTab = tabRecents
 			case tabRecents:
 				m.ui.activeTab = tabSearch
-				m.browse.search.input.Focus()
+				focusCmd = m.browse.search.input.Focus()
 			case tabSearch:
 				m.ui.activeTab = tabPlayer
 			case tabPlayer:
@@ -85,7 +86,7 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				recentsCmd = m.focusCurrentRecentOnEntry()
 			}
 			m.ui.coverRefreshTick = 0
-			return m, tea.Batch(recentsCmd, m.loadVisiblePlaylistCoversCmd(), m.loadSelectedSearchCoverCmd(), m.kittyOverlayCmd())
+			return m, tea.Batch(focusCmd, recentsCmd, m.loadVisiblePlaylistCoversCmd(), m.loadSelectedSearchCoverCmd(), m.kittyOverlayCmd())
 		}
 	}
 	if !filtering && m.ui.authLoginURL != "" && !m.ui.authLoginOpen &&
@@ -384,13 +385,11 @@ func (m *model) handleQueueKey(msg tea.KeyPressMsg) tea.Cmd {
 		if m.transport.transition.Pending() {
 			return nil
 		}
+		m.beginQueueJumpTransition()
 		if q[cursor].Queued {
 			return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandQueueJump, QueueIndex: cursor})
 		}
 		if uri := m.currentContextURI(); uri != "" {
-			if m.transport.status != nil {
-				m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(m.transport.status.TrackID)
-			}
 			return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandPlayContextFromTrack, URI: uri, TrackID: q[cursor].ID})
 		}
 		return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandQueueJump, QueueIndex: cursor})
@@ -417,6 +416,20 @@ func (m *model) handleQueueKey(msg tea.KeyPressMsg) tea.Cmd {
 	default:
 		return nil
 	}
+}
+
+func (m *model) beginQueueJumpTransition() {
+	status := m.transport.status
+	m.freezeSessionTrack(status)
+	if status != nil {
+		m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(status.TrackID)
+		status.ProgressMS = 0
+		status.DurationMS = 0
+	}
+	m.transport.pendingContextFromAt = time.Now()
+	m.transport.interpolationSyncAt = time.Time{}
+	m.transport.interpolationProgressMS = 0
+	m.beginTransportTransition()
 }
 
 // New filterable surfaces register their list here.

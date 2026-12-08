@@ -543,8 +543,12 @@ func (m model) settingsKeysTable(w, h int) *table.Model {
 	}
 	shown, start := scrollRows(settingsKeyActions, m.ui.settings.keysCursor, max(1, h-1))
 	rows := make([]table.Row, 0, len(shown))
-	for _, entry := range shown {
-		rows = append(rows, table.Row{entry.label, m.primaryKeyLabel(entry.action)})
+	for i, entry := range shown {
+		cursor := "  "
+		if start+i == m.ui.settings.keysCursor {
+			cursor = "> "
+		}
+		rows = append(rows, table.Row{cursor + entry.label, m.primaryKeyLabel(entry.action)})
 	}
 	t := table.New(
 		table.WithColumns(cols),

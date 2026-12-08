@@ -83,6 +83,12 @@ func modalRect(termW, termH, wantedW, wantedH int) (modalW, boxH, contentW int) 
 	return modalW, boxH, contentW
 }
 
+func contentSizedModalHeight(termW, termH, wantedW int, body string) int {
+	_, _, contentW := modalRect(termW, termH, wantedW, max(6, termH-2))
+	wrapped := lipgloss.NewStyle().Width(contentW).Render(body)
+	return max(6, lipgloss.Height(wrapped)+4)
+}
+
 // The single windowing implementation (theme picker, theme options,
 // up-next all shared the same offset math). Rows render byte-identically;
 // only the arithmetic is shared.
