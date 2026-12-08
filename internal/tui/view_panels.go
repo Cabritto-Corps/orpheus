@@ -251,6 +251,10 @@ func (m model) recentsTabView() string {
 	left := m.recentsPreviewPanel(layout.leftW-1, layout.bodyH, layout.coverCols, layout.coverRows)
 	divider := m.styles.verticalDivider(layout.bodyH)
 	w := layout.rightW
+	if m.startupPending() {
+		right := boundedPanel(w, layout.bodyH, m.recentsListBody())
+		return lipgloss.JoinHorizontal(lipgloss.Top, left, divider, right)
+	}
 	label := m.styles.styleSectionLabel.Render("Recents")
 	count := m.recentsCountLabel()
 	inner := m.recentsListBody()
@@ -410,7 +414,7 @@ func (m model) albumBrowserPanel(w, h int) string {
 	} else if m.browse.albumsForbidden && len(m.browse.albumList.Items()) == 0 {
 		inner = m.styles.styleDimmed.Render("saved albums unavailable — re-run 'orpheus auth login' (needs user-library-read)")
 	} else if len(m.browse.albumList.Items()) == 0 {
-		inner = m.styles.styleDimmed.Render("No saved albums yet — press r to refresh")
+		inner = m.styles.styleDimmed.Render("No saved albums yet — press " + m.ui.keys.Refresh.Help().Key + " to refresh")
 	} else {
 		inner = m.browse.albumList.View()
 	}
