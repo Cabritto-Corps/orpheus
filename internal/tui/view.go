@@ -107,8 +107,8 @@ func (m model) pageView() string {
 	}
 
 	parts := []string{header, tabBar, body}
-	if m.transport.playbackErr != nil {
-		parts = append(parts, m.playbackErrorLine())
+	if m.hasActiveErrorStrip() {
+		parts = append(parts, m.errorStripView())
 	}
 	parts = append(parts, m.playerBarView())
 	switch {
@@ -198,7 +198,7 @@ func (m model) bodyLayout() bodyLayout {
 		headerRows, tabRows, playerRows = 1, 1, 1
 	}
 	errorRows := 0
-	if m.transport.playbackErr != nil {
+	if m.hasActiveErrorStrip() {
 		errorRows = 1
 	}
 	bodyH := max(0, m.ui.height-headerRows-tabRows-playerRows-footerH-errorRows)

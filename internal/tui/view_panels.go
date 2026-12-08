@@ -97,6 +97,8 @@ func (m model) stableRecentSelection() (trackItem, bool) {
 // releases on the grace deadline instead).
 func (m model) startupPending() bool {
 	switch {
+	case m.transport.playbackErr != nil:
+		return false
 	case m.transport.playerConnecting:
 		return true
 	case !m.browse.librarySettled:
@@ -133,12 +135,7 @@ func (m model) playlistBrowserPanel(w, h int) string {
 
 	var inner string
 	if m.browse.playlistsErr != nil && len(m.browse.playlistList.Items()) == 0 {
-		errStr := "failed to load: " + m.browse.playlistsErr.Error()
-		rateHint := ""
-		if hint, ok := spotify.RateLimitHint(m.browse.playlistsErr); ok {
-			rateHint = "\n" + m.styles.styleDimmed.Render(hint)
-		}
-		inner = m.styles.styleError.Render(truncate(errStr, w-2)) + rateHint + "\n" + m.styles.styleDimmed.Render(m.ui.keys.Refresh.Help().Key+" to retry")
+		inner = m.styles.styleDimmed.Render("Press " + m.ui.keys.Refresh.Help().Key + " to retry")
 	} else if m.startupPending() || (m.browse.playlistsLoading && len(m.browse.playlistList.Items()) == 0) {
 		// "No playlists yet" during load reads as data loss; keep spinning.
 		inner = m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
@@ -147,13 +144,9 @@ func (m model) playlistBrowserPanel(w, h int) string {
 	} else {
 		inner = m.browse.playlistList.View()
 	}
-	if m.browse.albumsForbidden {
-		inner += "\n" + m.styles.styleDimmed.Render("saved albums unavailable: re-run 'orpheus auth login' (needs user-library-read)")
-	}
-
 	if m.bodyLayout().compact {
 		if m.browse.playlistsErr != nil && len(m.browse.playlistList.Items()) == 0 {
-			inner = m.styles.styleError.Render(truncate("failed to load — press "+m.ui.keys.Refresh.Help().Key+" to retry", w))
+			inner = m.styles.styleDimmed.Render(truncate("Press "+m.ui.keys.Refresh.Help().Key+" to retry", w))
 		}
 	}
 	return m.libraryBrowserPanel(w, h, countLine, inner)
@@ -270,9 +263,6 @@ func (m model) recentsTabView() string {
 		}
 	}
 	inner := m.recentsListBody()
-	if m.browse.recentsLoadErr != nil && !m.browse.recentsLoading {
-		inner += "\n" + m.styles.styleDimmed.Render("Some Spotify sources could not be loaded; re-run 'orpheus auth login' to refresh permissions")
-	}
 	right := m.libraryBrowserPanel(layout.rightWOrFull(m.ui.width), layout.bodyH, m.recentsCountLabel(), inner)
 	return m.splitTabView(layout, left, right)
 }
@@ -284,6 +274,9 @@ func (m model) recentsListBody() string {
 	if len(m.browse.recentsList.Items()) == 0 {
 		if m.browse.recentsLoading {
 			return m.styles.styleDimmed.Render(m.ui.spinner.View() + " Loading recent tracks…")
+		}
+		if m.browse.recentsLoadErr != nil {
+			return m.styles.styleDimmed.Render("Press " + m.ui.keys.Refresh.Help().Key + " to retry")
 		}
 		return m.styles.styleDimmed.Render("No recent tracks")
 	}
@@ -326,8 +319,6 @@ func (m model) searchBrowserPanel(w, h int) string {
 	switch {
 	case s.loading && len(s.list.Items()) > 0:
 		status = "loading more…"
-	case s.err != nil:
-		status = "search failed — press " + m.ui.keys.Refresh.Help().Key + " to retry"
 	case len(s.list.Items()) > 0 && s.hasMore:
 		status = fmt.Sprintf("%d+ results", len(s.list.Items()))
 	case len(s.list.Items()) > 0:
@@ -341,7 +332,7 @@ func (m model) searchBrowserPanel(w, h int) string {
 	var inner string
 	switch {
 	case s.err != nil && len(s.list.Items()) == 0:
-		inner = m.styles.styleError.Render(truncate(s.err.Error(), w-2))
+		inner = m.styles.styleDimmed.Render("Press " + m.ui.keys.Refresh.Help().Key + " to retry")
 	case len(s.list.Items()) == 0 && s.query == "":
 		inner = ""
 	case len(s.list.Items()) == 0 && !s.loading:
@@ -396,16 +387,11 @@ func (m model) albumBrowserPanel(w, h int) string {
 
 	var inner string
 	if m.browse.playlistsErr != nil && len(m.browse.albumList.Items()) == 0 {
-		errStr := "failed to load: " + m.browse.playlistsErr.Error()
-		rateHint := ""
-		if hint, ok := spotify.RateLimitHint(m.browse.playlistsErr); ok {
-			rateHint = "\n" + m.styles.styleDimmed.Render(hint)
-		}
-		inner = m.styles.styleError.Render(truncate(errStr, w-2)) + rateHint + "\n" + m.styles.styleDimmed.Render(m.ui.keys.Refresh.Help().Key+" to retry")
+		inner = m.styles.styleDimmed.Render("Press " + m.ui.keys.Refresh.Help().Key + " to retry")
 	} else if m.startupPending() || (m.browse.playlistsLoading && len(m.browse.albumList.Items()) == 0) {
 		inner = m.styles.styleDimmed.Render(m.ui.spinner.View() + " " + startupText)
 	} else if m.browse.albumsForbidden && len(m.browse.albumList.Items()) == 0 {
-		inner = m.styles.styleDimmed.Render("saved albums unavailable — re-run 'orpheus auth login' (needs user-library-read)")
+		inner = m.styles.styleDimmed.Render("No saved albums available")
 	} else if len(m.browse.albumList.Items()) == 0 {
 		inner = m.styles.styleDimmed.Render("No saved albums yet — press " + m.ui.keys.Refresh.Help().Key + " to refresh")
 	} else {
@@ -414,7 +400,7 @@ func (m model) albumBrowserPanel(w, h int) string {
 
 	if m.bodyLayout().compact {
 		if m.browse.playlistsErr != nil && len(m.browse.albumList.Items()) == 0 {
-			inner = m.styles.styleError.Render(truncate("failed to load — press "+m.ui.keys.Refresh.Help().Key+" to retry", w))
+			inner = m.styles.styleDimmed.Render(truncate("Press "+m.ui.keys.Refresh.Help().Key+" to retry", w))
 		}
 	}
 	return m.libraryBrowserPanel(w, h, countStr, inner)

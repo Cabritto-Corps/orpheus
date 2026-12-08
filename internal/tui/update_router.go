@@ -139,7 +139,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case connectionLostMsg:
-		m.transport.playbackErr = msg.err
+		m.setPlaybackErr(msg.err, true)
 		return m, nil
 	case playlistsMsg:
 		return m.handlePlaylistsMsg(msg)
@@ -228,7 +228,7 @@ func (m model) handlePlayerBackendMsg(msg playerBackendMsg) (tea.Model, tea.Cmd)
 		// The failure must survive as the startup error, and the gate must
 		// resolve now or it hides behind a connecting placeholder forever.
 		m.browse.librarySettled = true
-		m.transport.playbackErr = msg.err
+		m.setPlaybackErr(msg.err, true)
 		// A pending playback auth URL cannot be completed once the backend
 		// connector has failed. Close its modal and show the actual failure in
 		// the library panel instead of trapping the user on a stale login.

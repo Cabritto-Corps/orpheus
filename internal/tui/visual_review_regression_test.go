@@ -336,7 +336,7 @@ func TestCompactRetryHintUsesConfiguredRefreshKey(t *testing.T) {
 	m := guardModel(t, frameVariant{width: 40, height: 12, tab: tabPlaylists, empty: true})
 	m.ui.keys.Refresh = key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "refresh"))
 	m.browse.playlistsErr = errors.New("playlist failure")
-	if out := ansi.Strip(m.playlistBrowserPanel(40, m.bodyLayout().bodyH)); !strings.Contains(out, "press z to retry") {
+	if out := ansi.Strip(m.playlistBrowserPanel(40, m.bodyLayout().bodyH)); !strings.Contains(strings.ToLower(out), "press z to retry") {
 		t.Fatalf("compact retry hint ignored configured key: %q", out)
 	}
 }
