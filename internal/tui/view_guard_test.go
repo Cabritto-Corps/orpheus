@@ -345,7 +345,7 @@ func TestStartupGateUsesOneFrameAcrossTabs(t *testing.T) {
 func TestCompactModalActionsAndSaveErrorsRemainVisible(t *testing.T) {
 	client := guardModel(t, frameVariant{width: 40, height: 12, tab: tabPlayer, modal: "client-id"})
 	clientFrame := client.View().Content
-	for _, want := range []string{"Redirect URI", "127.0.0.1", "callback", "Save Client ID", "Could not save Client ID"} {
+	for _, want := range []string{"Redirect URI", "127.0.0.1", "Copy URI", "Save Client ID", "Could not save Client ID"} {
 		if !strings.Contains(clientFrame, want) {
 			t.Errorf("client-ID modal lost %q at 40x12: %q", want, clientFrame)
 		}

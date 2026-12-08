@@ -79,34 +79,50 @@ func (m *model) terminalBGSyncCmd() tea.Cmd {
 		state.last = terminalBGLast
 		state.initialized = true
 	}
-	spec := terminalBGTargetForState(state, m.styles.colorPage, m.styles.transparentFrame(), m.styles.colorProfile)
-	if spec == "" {
+	spec, changed := terminalBGTargetForState(state, m.styles.colorPage, m.styles.transparentFrame(), m.styles.colorProfile)
+	if !changed {
 		return nil
 	}
-	return tea.Raw(fmt.Sprintf("\x1b]11;%s\x1b\\", spec))
+	imgs := m.ui.imgs
+	if imgs == nil {
+		if spec == "" {
+			return nil
+		}
+		return tea.Raw(fmt.Sprintf("\x1b]11;%s\x1b\\", spec))
+	}
+	if !imgs.queueTerminalBG(spec) {
+		return nil
+	}
+	return func() tea.Msg {
+		latest, ok := imgs.deliverLatestTerminalBG()
+		if !ok {
+			return nil
+		}
+		return tea.Raw(fmt.Sprintf("\x1b]11;%s\x1b\\", latest))()
+	}
 }
 
-func terminalBGTargetForState(state *terminalBGState, page color.Color, transparent bool, profile colorprofile.Profile) string {
+func terminalBGTargetForState(state *terminalBGState, page color.Color, transparent bool, profile colorprofile.Profile) (string, bool) {
 	if state.original == "" || profile <= colorprofile.Ascii {
-		return ""
+		return "", true
 	}
 	if transparent {
 		if state.last == "" {
-			return ""
+			return "", false
 		}
 		state.last = ""
-		return state.original
+		return state.original, true
 	}
 	rgba, ok := page.(color.RGBA)
 	if !ok {
-		return ""
+		return "", true
 	}
 	spec := rgbSpec8(rgba.R, rgba.G, rgba.B)
 	if spec == state.last {
-		return ""
+		return "", false
 	}
 	state.last = spec
-	return spec
+	return spec, true
 }
 
 // ApplyTerminalBG sets the terminal's own background to the theme's page

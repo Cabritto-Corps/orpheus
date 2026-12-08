@@ -19,7 +19,6 @@ func (m model) handleWindowSizeMsg(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.ui.height = msg.Height
 
 	m.ui.imgs.invalidateCovers()
-	m.syncBodySizes()
 
 	if m.ui.helpOpen {
 		m.ensureHelpViewport()
@@ -423,6 +422,10 @@ func (m model) handleTUICmdRetryMsg(msg tuiCmdRetryMsg) (tea.Model, tea.Cmd) {
 		// The command never reached the player: surface it instead of returning stale.
 		m.transport.playbackErr = errors.New("command could not be sent — player busy")
 		m.transport.transition.Clear()
+		if msg.cmd.Kind == librespot.TUICommandQueueJump || msg.cmd.Kind == librespot.TUICommandPlayContextFromTrack || msg.cmd.Kind == librespot.TUICommandPlayContext {
+			m.transport.pendingContextFrom = ""
+			m.transport.pendingContextFromAt = time.Time{}
+		}
 		return m, nil
 	}
 	return m, m.tuiCmdRetryCmd(msg.cmd, msg.left-1)

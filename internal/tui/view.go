@@ -122,7 +122,8 @@ func (m model) pageView() string {
 }
 
 func (m model) playbackErrorLine() string {
-	return fitCell(m.styles.styleError.Render("! "+m.transport.playbackErr.Error()), m.ui.width)
+	message := strings.Join(strings.Fields(m.transport.playbackErr.Error()), " ")
+	return fitCell(m.styles.styleError.Render("! "+message), m.ui.width)
 }
 
 // No per-profile quantization here: the v2 renderer downsamples raw
@@ -182,10 +183,6 @@ func (s *themeStyles) paintPage(frame string, width int) string {
 type bodyLayout struct {
 	compact            bool
 	split              bool
-	errorH             int
-	headerH            int
-	tabBarH            int
-	playerBarH         int
 	bodyH              int
 	bodyStartRow1Based int
 	leftW              int
@@ -207,10 +204,6 @@ func (m model) bodyLayout() bodyLayout {
 	bodyH := max(0, m.ui.height-headerRows-tabRows-playerRows-footerH-errorRows)
 	layout := bodyLayout{
 		compact:            compact,
-		headerH:            headerRows,
-		tabBarH:            tabRows,
-		playerBarH:         playerRows,
-		errorH:             errorRows,
 		bodyH:              bodyH,
 		bodyStartRow1Based: headerRows + tabRows + 1,
 		leftW:              max(0, m.ui.width),

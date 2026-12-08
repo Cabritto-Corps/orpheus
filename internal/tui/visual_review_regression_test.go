@@ -211,8 +211,15 @@ func TestQueueJumpArmsAndFreezesTransition(t *testing.T) {
 			if len(got.browse.sessionRecentTracks) != 1 || got.browse.sessionRecentTracks[0].DurationMS != 181000 {
 				t.Fatalf("outgoing recent was not frozen before reset: %#v", got.browse.sessionRecentTracks)
 			}
-			if !got.transport.transition.Pending() || got.transport.pendingContextFrom != "spotify:track:playing" || got.transport.pendingContextFromAt.IsZero() {
-				t.Fatalf("context transition was not armed: pending=%v from=%q at=%s", got.transport.transition.Pending(), got.transport.pendingContextFrom, got.transport.pendingContextFromAt)
+			wantContextGuard := row.kind == librespot.TUICommandPlayContextFromTrack
+			if !got.transport.transition.Pending() {
+				t.Fatalf("queue jump transition was not armed")
+			}
+			if wantContextGuard && (got.transport.pendingContextFrom != "spotify:track:playing" || got.transport.pendingContextFromAt.IsZero()) {
+				t.Fatalf("context change guard was not armed: from=%q at=%s", got.transport.pendingContextFrom, got.transport.pendingContextFromAt)
+			}
+			if !wantContextGuard && (got.transport.pendingContextFrom != "" || !got.transport.pendingContextFromAt.IsZero()) {
+				t.Fatalf("positional queue jump armed a URI-only guard: from=%q at=%s", got.transport.pendingContextFrom, got.transport.pendingContextFromAt)
 			}
 			if got.transport.status.ProgressMS != 0 || got.transport.status.DurationMS != 0 || !got.transport.interpolationSyncAt.IsZero() || got.transport.interpolationProgressMS != 0 {
 				t.Fatalf("outgoing position was not reset: %+v", got.transport)

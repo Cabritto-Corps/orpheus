@@ -241,6 +241,7 @@ func TestApplyImageStyleClearsKittyStateAndRecovery(t *testing.T) {
 	if emit, _, _ := m.ui.imgs.commitOverlayIntent(overlayIntent{url: key.url}); !emit {
 		t.Fatal("expected initial overlay commit to emit")
 	}
+	m.ui.imgs.markOverlayRendered(m.ui.imgs.overlay.shownID)
 	m.ui.cover.kittyFellBack = true
 	m.ui.cover.kittyRecoveryStreak = 3
 	m.ui.cover.playerCoverFailStreak = 2

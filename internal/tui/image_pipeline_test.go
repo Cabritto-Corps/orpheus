@@ -157,6 +157,7 @@ func TestSetProtocolInvalidatesAndRespectsOverride(t *testing.T) {
 	if emit, _, _ := c.commitOverlayIntent(overlayIntent{url: "u1"}); !emit {
 		t.Fatal("expected initial overlay commit to emit")
 	}
+	c.markOverlayRendered(c.overlay.shownID)
 
 	c.setProtocol(imageProtocolNone)
 	if c.protocol != imageProtocolNone {

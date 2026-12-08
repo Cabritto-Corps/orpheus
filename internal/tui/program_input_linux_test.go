@@ -22,12 +22,18 @@ import (
 )
 
 type programTestModel struct {
-	state model
+	state     model
+	intercept func(*programTestModel, tea.Msg) (tea.Cmd, bool)
 }
 
 func (m *programTestModel) Init() tea.Cmd { return nil }
 
 func (m *programTestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.intercept != nil {
+		if cmd, handled := m.intercept(m, msg); handled {
+			return m, cmd
+		}
+	}
 	next, cmd := m.state.Update(msg)
 	m.state = next.(model)
 	return m, cmd
@@ -100,11 +106,15 @@ func openProgramPTY(t *testing.T, width, height int) (*os.File, *os.File) {
 }
 
 func startProgramTest(t *testing.T, state model, width, height int, termProgram string) *runningProgram {
+	return startProgramTestWithIntercept(t, state, width, height, termProgram, nil)
+}
+
+func startProgramTestWithIntercept(t *testing.T, state model, width, height int, termProgram string, intercept func(*programTestModel, tea.Msg) (tea.Cmd, bool)) *runningProgram {
 	t.Helper()
 	master, slave := openProgramPTY(t, width, height)
 	output := newObservedBuffer()
 	state.ui.width, state.ui.height = width, height
-	model := &programTestModel{state: state}
+	model := &programTestModel{state: state, intercept: intercept}
 	program := tea.NewProgram(model,
 		tea.WithInput(slave),
 		tea.WithOutput(slave),
@@ -233,10 +243,10 @@ func (p *runningProgram) waitOutputAfter(t *testing.T, first, next string) {
 
 func TestProgramCtrlCQuitsBelowFrameFloor(t *testing.T) {
 	p := startProgramTest(t, NewLoaderModel(), 1, 1, "Apple_Terminal")
-	if frame := p.model.state.View().Content; lipgloss.Width(frame) > 1 || strings.Contains(frame, "\n") {
+	got := p.stop(t)
+	if frame := got.View().Content; lipgloss.Width(frame) > 1 || strings.Contains(frame, "\n") {
 		t.Fatalf("pre-size frame does not fit 1x1: %q", frame)
 	}
-	p.stop(t)
 }
 
 func TestProgramBracketedPasteHasOneFocusedOwner(t *testing.T) {
@@ -255,6 +265,102 @@ func TestProgramBracketedPasteHasOneFocusedOwner(t *testing.T) {
 		t.Fatalf("client ID paste leaked into Search: %q", got.browse.search.input.Value())
 	}
 }
+
+func TestProgramBracketedPasteUpdatesEveryLibraryFilter(t *testing.T) {
+	tests := []struct {
+		name  string
+		tab   tab
+		items []list.Item
+		value func(model) string
+	}{
+		{
+			name:  "playlists",
+			tab:   tabPlaylists,
+			items: filterTestItems(),
+			value: func(m model) string { return m.browse.playlistList.FilterValue() },
+		},
+		{
+			name:  "albums",
+			tab:   tabAlbums,
+			items: filterTestItems(),
+			value: func(m model) string { return m.browse.albumList.FilterValue() },
+		},
+		{
+			name: "recents",
+			tab:  tabRecents,
+			items: []list.Item{
+				trackItem{item: spotify.QueueItem{ID: "track-a", Name: "Track A", Artist: "Artist"}},
+				trackItem{item: spotify.QueueItem{ID: "track-b", Name: "Track B", Artist: "Artist"}},
+			},
+			value: func(m model) string { return m.browse.recentsList.FilterValue() },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewLoaderModel()
+			m.ui.activeTab = tc.tab
+			switch tc.tab {
+			case tabPlaylists:
+				m.browse.playlistList.SetItems(tc.items)
+			case tabAlbums:
+				m.browse.albumList.SetItems(tc.items)
+			case tabRecents:
+				m.browse.recentsList.SetItems(tc.items)
+			}
+			p := startProgramTest(t, m, 80, 24, "Apple_Terminal")
+			p.send(t, "/")
+			p.send(t, "\x1b[200~-pasted\x1b[201~")
+			p.waitOutput(t, "-pasted")
+			got := p.stop(t)
+			if value := tc.value(got); value != "-pasted" {
+				t.Fatalf("%s filter value=%q after paste, want -pasted", tc.name, value)
+			}
+		})
+	}
+}
+
+func TestProgramSerializesLatestOSC11AfterReversedDelivery(t *testing.T) {
+	withTerminalBGState(t, "rgb:0000/0000/0000", "")
+	m := NewLoaderModel()
+	m.styles.colorProfile = colorprofile.TrueColor
+	m.styles.colorPage = lipgloss.Color("#101216")
+	m.ui.terminalBG = terminalBGState{}
+	older := m.terminalBGSyncCmd()
+	intercept := func(programModel *programTestModel, msg tea.Msg) (tea.Cmd, bool) {
+		if _, ok := msg.(reverseOSC11DeliveryMsg); !ok {
+			return nil, false
+		}
+		programModel.state.styles.colorPage = lipgloss.Color("#222426")
+		newer := programModel.state.terminalBGSyncCmd()
+		gate := make(chan struct{})
+		return tea.Batch(
+			func() tea.Msg {
+				<-gate
+				return older()
+			},
+			func() tea.Msg {
+				defer close(gate)
+				return newer()
+			},
+		), true
+	}
+	p := startProgramTestWithIntercept(t, m, 80, 24, "Ghostty", intercept)
+	p.waitOutput(t, "\x1b[?2026$p")
+	p.program.Send(reverseOSC11DeliveryMsg{})
+	const current = "\x1b]11;rgb:2222/2424/2626"
+	p.waitOutput(t, current)
+	p.waitOutput(t, "\x1b[?2026l")
+	output := p.output.String()
+	if strings.Contains(output, "\x1b]11;rgb:1010/1212/1616") {
+		t.Fatalf("superseded OSC 11 theme reached the PTY: %q", output)
+	}
+	if strings.LastIndex(output, "\x1b[?2026h") > strings.LastIndex(output, "\x1b[?2026l") {
+		t.Fatalf("DEC 2026 update did not close after the reversed OSC 11 delivery: %q", output)
+	}
+	p.stop(t)
+}
+
+type reverseOSC11DeliveryMsg struct{}
 
 func TestProgramReboundSearchLetterStaysText(t *testing.T) {
 	m := NewLoaderModel()

@@ -118,7 +118,9 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func isPrintableKeyPress(msg tea.KeyPressMsg) bool {
-	return msg.Mod == 0 && msg.Text != ""
+	mod := normalizeKeyModifiers(msg.Mod)
+	mod &^= tea.ModShift
+	return mod == 0 && msg.Text != ""
 }
 
 func (m *model) resetLibraryFilterOnEntry() {
@@ -131,6 +133,9 @@ func (m *model) resetLibraryFilterOnEntry() {
 		m.browse.albumList.ResetFilter()
 	}
 	m.browse.filterRestorable = false
+	m.browse.filterSavedRecent = trackItem{}
+	m.browse.filterSavedRecentID = ""
+	m.browse.filterSavedRecentValid = false
 }
 
 func (m model) handleRecentsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -198,6 +203,11 @@ func (m model) playRecentSong(track spotify.QueueItem) (tea.Model, tea.Cmd) {
 func (m *model) updateBrowseList(l *list.Model, msg tea.KeyPressMsg) tea.Cmd {
 	pre := l.FilterState()
 	preIdx := l.GlobalIndex()
+	var preRecent trackItem
+	var hasPreRecent bool
+	if l == &m.browse.recentsList {
+		preRecent, hasPreRecent = recentTrackItem(l.SelectedItem())
+	}
 	var cmd tea.Cmd
 	*l, cmd = l.Update(msg)
 	post := l.FilterState()
@@ -205,18 +215,55 @@ func (m *model) updateBrowseList(l *list.Model, msg tea.KeyPressMsg) tea.Cmd {
 	case pre != list.Filtering && post == list.Filtering:
 		m.browse.filterSavedIdx = preIdx
 		m.browse.filterRestorable = true
+		if l == &m.browse.recentsList {
+			m.browse.filterSavedRecent = preRecent
+			m.browse.filterSavedRecentValid = hasPreRecent
+			if m.browse.filterSavedRecentValid {
+				m.browse.filterSavedRecentID = recentIdentity(m.browse.filterSavedRecent.item.ID)
+			} else {
+				m.browse.filterSavedRecentID = ""
+			}
+		}
 	case pre == list.Filtering && post == list.Filtering:
 		// typing: keep armed
 	case pre == list.Filtering && post == list.Unfiltered:
-		if m.browse.filterRestorable && m.browse.filterSavedIdx < len(l.Items()) {
-			l.Select(m.browse.filterSavedIdx)
+		if m.browse.filterRestorable {
+			if l == &m.browse.recentsList {
+				m.restoreRecentFilterSelection(l)
+			} else if m.browse.filterSavedIdx < len(l.Items()) {
+				l.Select(m.browse.filterSavedIdx)
+			}
 		}
 		m.browse.filterRestorable = false
+		m.browse.filterSavedRecentValid = false
+		m.browse.filterSavedRecentID = ""
 	default:
 		// accept (FilterApplied) and navigation disarm
 		m.browse.filterRestorable = false
+		m.browse.filterSavedRecentValid = false
+		m.browse.filterSavedRecentID = ""
 	}
 	return cmd
+}
+
+func recentTrackItem(item list.Item) (trackItem, bool) {
+	track, ok := item.(trackItem)
+	return track, ok
+}
+
+func (m *model) restoreRecentFilterSelection(l *list.Model) {
+	items := l.Items()
+	if m.browse.filterSavedRecentID != "" {
+		for i, item := range items {
+			if track, ok := item.(trackItem); ok && recentIdentity(track.item.ID) == m.browse.filterSavedRecentID {
+				l.Select(i)
+				return
+			}
+		}
+	}
+	if len(items) > 0 {
+		l.Select(min(m.browse.filterSavedIdx, len(items)-1))
+	}
 }
 
 func (m model) handlePlaylistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -385,13 +432,15 @@ func (m *model) handleQueueKey(msg tea.KeyPressMsg) tea.Cmd {
 		if m.transport.transition.Pending() {
 			return nil
 		}
-		m.beginQueueJumpTransition()
 		if q[cursor].Queued {
+			m.beginQueueJumpTransition(false)
 			return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandQueueJump, QueueIndex: cursor})
 		}
 		if uri := m.currentContextURI(); uri != "" {
+			m.beginQueueJumpTransition(true)
 			return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandPlayContextFromTrack, URI: uri, TrackID: q[cursor].ID})
 		}
+		m.beginQueueJumpTransition(false)
 		return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandQueueJump, QueueIndex: cursor})
 	case keyMatches(msg, k.QueueRemove):
 		return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandQueueRemove, QueueIndex: cursor})
@@ -418,15 +467,20 @@ func (m *model) handleQueueKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 }
 
-func (m *model) beginQueueJumpTransition() {
+func (m *model) beginQueueJumpTransition(contextChange bool) {
 	status := m.transport.status
 	m.freezeSessionTrack(status)
 	if status != nil {
-		m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(status.TrackID)
 		status.ProgressMS = 0
 		status.DurationMS = 0
 	}
-	m.transport.pendingContextFromAt = time.Now()
+	if contextChange && status != nil {
+		m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(status.TrackID)
+		m.transport.pendingContextFromAt = time.Now()
+	} else {
+		m.transport.pendingContextFrom = ""
+		m.transport.pendingContextFromAt = time.Time{}
+	}
 	m.transport.interpolationSyncAt = time.Time{}
 	m.transport.interpolationProgressMS = 0
 	m.beginTransportTransition()
@@ -438,7 +492,7 @@ func (m *model) allFilterLists() []*list.Model {
 }
 
 // Tab-scoping is load-bearing: an inactive tab's filter must not freeze the new tab's keys.
-func (m model) filterableLists() []*list.Model {
+func (m *model) filterableLists() []*list.Model {
 	if m.ui.trackPopupOpen {
 		return []*list.Model{&m.ui.trackPopupList}
 	}
