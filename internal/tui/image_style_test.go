@@ -165,6 +165,7 @@ func TestManagedRenderedFallsBackToHalfBlockWithoutKitty(t *testing.T) {
 
 func TestSettingsImageStyleCyclePersistsAndApplies(t *testing.T) {
 	t.Setenv("ORPHEUS_IMAGE_PROTOCOL", "")
+	t.Setenv("NO_COLOR", "")
 	t.Setenv("KITTY_WINDOW_ID", "1")
 	t.Setenv("TERM_PROGRAM", "")
 	t.Setenv("TERM", "xterm-256color")

@@ -572,6 +572,9 @@ func detectImageProtocol(getenv func(string) string) imageProtocol {
 }
 
 func detectTerminalImageProtocol(getenv func(string) string) imageProtocol {
+	if getenv("NO_COLOR") != "" {
+		return imageProtocolNone
+	}
 	term := strings.ToLower(getenv("TERM"))
 	termProgram := strings.ToLower(getenv("TERM_PROGRAM"))
 	if strings.TrimSpace(getenv("KITTY_WINDOW_ID")) != "" {

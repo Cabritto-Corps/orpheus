@@ -46,8 +46,9 @@ func (c *delegateCache) put(k delegateKey, s string) {
 }
 
 type tabBarCacheKey struct {
-	width  int
-	active tab
+	width   int
+	active  tab
+	compact bool
 }
 
 // Output varies only by width and quantized fill cell, so one key covers a geometry.

@@ -15,16 +15,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	previousTab := m.ui.activeTab
 	previousWidth, previousHeight := m.ui.width, m.ui.height
 	previousStartupHold := m.startupPending()
+	previousLayout := m.bodyLayout()
 	nm, cmd := m.update(msg)
 	if mm, ok := nm.(model); ok {
+		layoutChanged := previousLayout != mm.bodyLayout()
+		if layoutChanged {
+			mm.syncBodySizes()
+		}
 		if mm.ui.imgs != nil {
 			mm.ui.imgs.setOverlaySuppressed(mm.modalKind() != modalNone)
 			if previousModal != mm.modalKind() || previousTab != mm.ui.activeTab ||
 				previousWidth != mm.ui.width || previousHeight != mm.ui.height ||
-				previousStartupHold != mm.startupPending() {
+				previousStartupHold != mm.startupPending() || layoutChanged {
 				cmd = tea.Batch(cmd, mm.kittyOverlayCmd())
 			}
 		}
+		nm = mm
 	}
 	return nm, cmd
 }
@@ -170,6 +176,14 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.ui.clientIDSetupOpen && m.ui.clientIDEditing {
 			m.ui.clientIDInput += cleanClientIDPaste(msg.Content)
 			m.ui.clientIDNotice = ""
+			return m, nil
+		}
+		if m.modalKind() == modalTrackPopup {
+			if m.ui.trackPopupList.FilterState() == list.Filtering {
+				var cmd tea.Cmd
+				m.ui.trackPopupList, cmd = m.ui.trackPopupList.Update(msg)
+				return m, cmd
+			}
 			return m, nil
 		}
 		if m.modalKind() != modalNone {

@@ -93,21 +93,17 @@ func (m model) pageView() string {
 	tabBar := m.tabBarView()
 
 	var body string
-	if m.startupPending() {
-		body = boundedPanel(m.ui.width, m.bodyLayout().bodyH, m.styles.styleDimmed.Render(m.ui.spinner.View()+" "+startupText))
-	} else {
-		switch m.ui.activeTab {
-		case tabRecents:
-			body = m.recentsTabView()
-		case tabPlaylists:
-			body = m.playlistsTabView()
-		case tabAlbums:
-			body = m.albumsTabView()
-		case tabSearch:
-			body = m.searchTabView()
-		default:
-			body = m.playbackScreenView()
-		}
+	switch m.ui.activeTab {
+	case tabRecents:
+		body = m.recentsTabView()
+	case tabPlaylists:
+		body = m.playlistsTabView()
+	case tabAlbums:
+		body = m.albumsTabView()
+	case tabSearch:
+		body = m.searchTabView()
+	default:
+		body = m.playbackScreenView()
 	}
 
 	parts := []string{header, tabBar, body}

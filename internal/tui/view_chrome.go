@@ -20,7 +20,7 @@ func (m model) headerView() string {
 	if m.startupPending() {
 		statusStr = m.styles.styleHeaderPaused.Render("Orpheus")
 		if m.ui.authLoginURL != "" && !m.ui.authLoginOpen {
-			centerL1 = m.styles.styleHeaderSub.Render("Spotify sign-in required · press L to open")
+			centerL1 = m.styles.styleHeaderSub.Render("Spotify sign-in required · press l to open")
 		} else {
 			centerL1 = m.styles.styleHeaderSub.Render("connecting to Spotify…")
 		}
@@ -54,7 +54,7 @@ func (m model) headerView() string {
 		if m.transport.transition.Pending() {
 			// Pushed status still describes the outgoing track; mark
 			// it so it never reads as "paused".
-			trackName = truncate(trackName, max(availCenterW-1, 1)) + "…"
+			trackName = strings.TrimSuffix(truncate(trackName, max(availCenterW-1, 1)), "…") + "…"
 		}
 		centerL1 = m.styles.styleHeaderCenter.Render(truncate(trackName, availCenterW))
 	} else {
@@ -148,7 +148,8 @@ func (m model) headerVolumeBar(vol int) string {
 }
 
 func (m model) tabBarView() string {
-	key := tabBarCacheKey{m.ui.width, m.ui.activeTab}
+	compact := m.bodyLayout().compact
+	key := tabBarCacheKey{width: m.ui.width, active: m.ui.activeTab, compact: compact}
 	if cached, ok := m.styles.tabBar.get(key); ok {
 		return cached
 	}
@@ -178,7 +179,7 @@ func (m model) tabBarView() string {
 	}
 	sep := m.styles.styleDivider.Render("\u2502")
 	bar := strings.Join(parts, sep)
-	if m.bodyLayout().compact {
+	if compact {
 		return fitCell(strings.Join(parts, m.styles.styleDivider.Render(" ")), m.ui.width)
 	}
 	underline := m.styles.sectionDivider(m.ui.width)

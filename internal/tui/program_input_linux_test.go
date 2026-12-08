@@ -269,6 +269,39 @@ func TestProgramReboundSearchLetterStaysText(t *testing.T) {
 	}
 }
 
+func TestProgramTabIntoSearchKeepsFocus(t *testing.T) {
+	m := NewLoaderModel()
+	m.ui.activeTab = tabRecents
+	m.browse.librarySettled = true
+	p := startProgramTest(t, m, 80, 24, "Apple_Terminal")
+	p.send(t, "\tx")
+	got := p.stop(t)
+	if got.ui.activeTab != tabSearch || !got.browse.search.input.Focused() || got.browse.search.input.Value() != "x" {
+		t.Fatalf("Tab did not focus Search before typing: tab=%q focused=%v value=%q", got.ui.activeTab, got.browse.search.input.Focused(), got.browse.search.input.Value())
+	}
+}
+
+func TestProgramTrackPopupPasteReachesFilter(t *testing.T) {
+	m := NewLoaderModel()
+	m.ui.activeTab = tabPlaylists
+	m.ui.trackPopupOpen = true
+	m.ui.trackPopupList = newTrackPopupList(m.styles, 80, 20)
+	m.ui.trackPopupList.SetItems(popupItems(5))
+	m.ui.trackPopupList.SetFilterText("Track")
+	m.ui.trackPopupList.SetFilterState(list.Filtering)
+	m.ui.trackPopupItems = make([]spotify.QueueItem, 5)
+	p := startProgramTest(t, m, 80, 24, "Apple_Terminal")
+	p.send(t, "\x1b[200~ 3\x1b[201~")
+	p.waitOutput(t, " 3")
+	got := p.stop(t)
+	if got.ui.trackPopupList.FilterValue() != "Track 3" {
+		t.Fatalf("Track Popup paste value=%q, want %q", got.ui.trackPopupList.FilterValue(), "Track 3")
+	}
+	if got.browse.search.input.Value() != "" {
+		t.Fatalf("Track Popup paste leaked to Search: %q", got.browse.search.input.Value())
+	}
+}
+
 func TestProgramRecentsPlayFreezesOutgoingTrackBeforeRepeatEnter(t *testing.T) {
 	m := NewLoaderModel()
 	m.ui.activeTab = tabRecents

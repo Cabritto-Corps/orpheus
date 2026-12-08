@@ -135,7 +135,7 @@ func (m model) clientIDSetupModalView() string {
 			m.styles.modalRow("Open dashboard", "o", false, w),
 			m.styles.modalRow("Open setup guide", "t", false, w),
 			m.styles.modalRow("Copy dashboard link", "c", false, w),
-			lipgloss.NewStyle().Width(max(12, w-modalContentInset)).Border(lipgloss.RoundedBorder()).Padding(0, 1).Render(field),
+			lipgloss.NewStyle().Width(max(12, w-modalContentInset)).Border(m.styles.themeBorder()).Padding(0, 1).Render(field),
 			m.styles.modalRow("Save Client ID", "enter", false, w),
 		)
 	}
@@ -154,7 +154,8 @@ func (m model) clientIDSetupModalView() string {
 	if m.ui.clientIDComplete {
 		hint = modalCloseHint(m.ui.keys.CloseModal) + " · continuing to sign-in"
 	}
+	wantedH := contentSizedModalHeight(m.ui.width, m.ui.height, w, body)
 	return m.styles.modalFrame(m.ui.width, m.ui.height,
 		m.styles.styleModalTitle.Render("Spotify Web API setup"),
-		m.styles.styleModalHint.Render(hint), body, w, max(6, m.ui.height-2))
+		m.styles.styleModalHint.Render(hint), body, w, wantedH)
 }
