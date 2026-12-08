@@ -502,10 +502,10 @@ func newTestDealerRequest(t *testing.T) (*dealer.Request, <-chan bool) {
 		cancel()
 	})
 
-	reqCh := d.ReceiveRequest("hm://connect-state/v1/player/command")
 	if err := d.Connect(ctx); err != nil {
 		t.Fatalf("dealer connect: %v", err)
 	}
+	reqCh := d.ReceiveRequest("hm://connect-state/v1/player/command")
 	select {
 	case req := <-reqCh:
 		if !req.Claim() {
@@ -1077,4 +1077,58 @@ func TestAsyncUnplayableExhaustionPropagatesReqToken(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStaleOpGenPendingPageAdvanceResetsAdvanceInFlight(t *testing.T) {
+	t.Run("fail_resets_when_no_active_load", func(t *testing.T) {
+		p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), []string{makeTrackURI(1)})
+		t.Cleanup(p.Close)
+		p.opGen = 2
+		p.advanceInFlight.Store(true)
+		p.activeLoadCancel = nil
+
+		p.failPendingPageAction(&pendingPageAction{kind: pageActionAdvance, opGen: 1}, errors.New("page fetch failed"))
+		if p.advanceInFlight.Load() {
+			t.Fatal("failPendingPageAction with stale opGen left advanceInFlight wedged true")
+		}
+	})
+
+	t.Run("fail_preserves_when_active_load_exists", func(t *testing.T) {
+		p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), []string{makeTrackURI(1)})
+		t.Cleanup(p.Close)
+		p.opGen = 2
+		p.advanceInFlight.Store(true)
+		p.activeLoadCancel = func() {}
+
+		p.failPendingPageAction(&pendingPageAction{kind: pageActionAdvance, opGen: 1}, errors.New("page fetch failed"))
+		if !p.advanceInFlight.Load() {
+			t.Fatal("failPendingPageAction cleared advanceInFlight while a newer active load owned it")
+		}
+	})
+
+	t.Run("resume_resets_when_no_active_load", func(t *testing.T) {
+		p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), []string{makeTrackURI(1)})
+		t.Cleanup(p.Close)
+		p.opGen = 2
+		p.advanceInFlight.Store(true)
+		p.activeLoadCancel = nil
+
+		p.resumePendingPageAction(&pendingPageAction{kind: pageActionAdvance, opGen: 1})
+		if p.advanceInFlight.Load() {
+			t.Fatal("resumePendingPageAction with stale opGen left advanceInFlight wedged true")
+		}
+	})
+
+	t.Run("resume_preserves_when_active_load_exists", func(t *testing.T) {
+		p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), []string{makeTrackURI(1)})
+		t.Cleanup(p.Close)
+		p.opGen = 2
+		p.advanceInFlight.Store(true)
+		p.activeLoadCancel = func() {}
+
+		p.resumePendingPageAction(&pendingPageAction{kind: pageActionAdvance, opGen: 1})
+		if !p.advanceInFlight.Load() {
+			t.Fatal("resumePendingPageAction cleared advanceInFlight while a newer active load owned it")
+		}
+	})
 }

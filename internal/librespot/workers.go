@@ -474,6 +474,9 @@ func (p *AppPlayer) failPendingPageAction(action *pendingPageAction, err error) 
 		action.dealerReq.Reply(false)
 	}
 	if action.opGen != p.opGen {
+		if action.kind == pageActionAdvance && p.activeLoadCancel == nil {
+			p.advanceInFlight.Store(false)
+		}
 		return
 	}
 	if action.kind == pageActionAdvance {
@@ -496,6 +499,9 @@ func (p *AppPlayer) resumePendingPageAction(action *pendingPageAction) {
 		p.maybeSweepQueueImages()
 	case pageActionAdvance:
 		if action.opGen != p.opGen {
+			if p.activeLoadCancel == nil {
+				p.advanceInFlight.Store(false)
+			}
 			if action.dealerReq != nil {
 				action.dealerReq.Reply(false)
 			}

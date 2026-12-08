@@ -78,7 +78,6 @@ func (p *AppPlayer) clearSecondaryStream() {
 
 func (p *AppPlayer) stopPlayerOutput() {
 	p.outputOpMu.Lock()
-	p.outputStopGen++
 	p.loadGen = p.latestLoadGen.Add(1)
 	if p.player != nil {
 		p.player.Stop()

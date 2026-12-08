@@ -1135,24 +1135,28 @@ func TestTransferQueuedTrackAheadOfContextStart(t *testing.T) {
 	cases := []struct {
 		name         string
 		currentUID   string
+		aheadOfStart bool
 		wantUpcoming []string
 		wantResume   []string
 	}{
 		{
 			name:         "current_uid_at_index_0",
 			currentUID:   "u0",
+			aheadOfStart: true,
 			wantUpcoming: []string{u0, u1, u2},
 			wantResume:   []string{u0, u1},
 		},
 		{
 			name:         "unknown_current_uid",
 			currentUID:   "u9",
+			aheadOfStart: true,
 			wantUpcoming: []string{u0, u1, u2},
 			wantResume:   []string{u0, u1},
 		},
 		{
 			name:         "mid_context_uid_preserved",
 			currentUID:   "u1",
+			aheadOfStart: false,
 			wantUpcoming: []string{u1, u2},
 			wantResume:   []string{u1, u2},
 		},
@@ -1213,6 +1217,28 @@ func TestTransferQueuedTrackAheadOfContextStart(t *testing.T) {
 				}
 			}
 
+			if tc.aheadOfStart {
+				p.setPlayerPositionAtNow(500)
+				if err := p.handleTUICommand(context.Background(), TUICommand{Kind: TUICommandSkipPrev}); err != nil {
+					t.Fatalf("SkipPrev (< 3s) ahead of context start failed: %v", err)
+				}
+				if cur := p.state.tracks.CurrentTrack(); cur == nil || cur.Uri != queuedTrack.Uri {
+					t.Fatalf("after SkipPrev (< 3s), CurrentTrack() = %+v, want %s", cur, queuedTrack.Uri)
+				}
+				if got := p.currentTrackURI(); got != queuedTrack.Uri {
+					t.Fatalf("after SkipPrev (< 3s), currentTrackURI() = %q, want %s", got, queuedTrack.Uri)
+				}
+				afterUpcoming := p.state.tracks.UpcomingTracksLoaded(10)
+				if len(afterUpcoming) != len(tc.wantUpcoming) {
+					t.Fatalf("after SkipPrev (< 3s), upcoming len = %d, want %d (%+v)", len(afterUpcoming), len(tc.wantUpcoming), afterUpcoming)
+				}
+				for i, wantURI := range tc.wantUpcoming {
+					if afterUpcoming[i].Uri != wantURI {
+						t.Fatalf("after SkipPrev (< 3s), upcoming[%d] = %s, want %s", i, afterUpcoming[i].Uri, wantURI)
+					}
+				}
+			}
+
 			for i, wantURI := range tc.wantResume {
 				if !p.state.tracks.GoNext(context.Background()) {
 					t.Fatalf("GoNext step %d returned false, want %s", i, wantURI)
@@ -1223,6 +1249,92 @@ func TestTransferQueuedTrackAheadOfContextStart(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("live_run_skip_prev_ahead_of_index_0", func(t *testing.T) {
+		ctxTracks := []*connectpb.ContextTrack{
+			{Uri: u0, Uid: "u0"},
+			{Uri: u1, Uid: "u1"},
+			{Uri: u2, Uid: "u2"},
+		}
+		ts := &connectpb.TransferState{
+			Options: &connectpb.ContextPlayerOptions{},
+			CurrentSession: &connectpb.Session{
+				CurrentUid: "u0",
+				Context: &connectpb.Context{
+					Uri:   "spotify:playlist:queued-start-live",
+					Pages: []*connectpb.ContextPage{{Tracks: ctxTracks}},
+				},
+			},
+			Playback: &connectpb.Playback{
+				CurrentTrack:          queuedTrack,
+				PositionAsOfTimestamp: 500,
+				Timestamp:             time.Now().UnixMilli(),
+			},
+			Queue: &connectpb.Queue{
+				Tracks:         []*connectpb.ContextTrack{queuedTrack},
+				IsPlayingQueue: true,
+			},
+		}
+
+		h := newRunHarness(t, []string{makeTrackURI(1)})
+		var streamLoads atomic.Int32
+		h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+			streamLoads.Add(1)
+			s, _ := newControllableTestStream(t, id.Uri(), 30_000)
+			return s, nil
+		}
+		h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+
+		payload, err := proto.Marshal(ts)
+		if err != nil {
+			t.Fatalf("marshal transfer state: %v", err)
+		}
+		var req dealer.RequestPayload
+		req.Command.Endpoint = "transfer"
+		req.Command.Data = payload
+		if err := h.player.handlePlayerCommand(context.Background(), req); err != nil {
+			t.Fatalf("transfer failed: %v", err)
+		}
+		h.player.setPlayerPositionAtNow(500)
+		for len(h.updates) > 0 {
+			<-h.updates
+		}
+		h.start(t)
+
+		h.tuiCmdCh <- TUICommand{Kind: TUICommandSkipPrev}
+
+		wantID := golibrespot.NormalizeSpotifyId(queuedTrack.Uri)
+		wantQueueIDs := []string{
+			golibrespot.NormalizeSpotifyId(u0),
+			golibrespot.NormalizeSpotifyId(u1),
+			golibrespot.NormalizeSpotifyId(u2),
+		}
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case u := <-h.updates:
+				if u == nil {
+					continue
+				}
+				if u.Error != "" {
+					t.Fatalf("live SkipPrev (< 3s) ahead of index 0 emitted error %q (trackID=%q, queueLen=%d)", u.Error, u.TrackID, len(u.Queue))
+				}
+				if streamLoads.Load() >= 2 && u.TrackID == wantID && u.Playing && u.QueueIncluded {
+					if len(u.Queue) != len(wantQueueIDs) {
+						t.Fatalf("queue len after live SkipPrev = %d, want %d", len(u.Queue), len(wantQueueIDs))
+					}
+					for i, wantQ := range wantQueueIDs {
+						if u.Queue[i].ID != wantQ {
+							t.Fatalf("queue[%d].ID = %q, want %q", i, u.Queue[i].ID, wantQ)
+						}
+					}
+					return
+				}
+			case <-deadline:
+				t.Fatal("timed out waiting for live SkipPrev (< 3s) to restart queued track ahead of index 0")
+			}
+		}
+	})
 }
 
 func TestRunAutoAdvanceAcrossPageBoundary(t *testing.T) {
@@ -1460,6 +1572,97 @@ func TestRunInterruptInFlightAdvanceResetsGuardAndAllowsSubsequentAdvance(t *tes
 				t.Fatal("advanceInFlight remained set after subsequent auto-advance")
 			}
 		})
+	}
+}
+
+func TestRunSkipPrevSeekDuringPendingPageAdvanceAllowsSubsequentEOFAdvance(t *testing.T) {
+	u1, u2 := makeTrackURI(1), makeTrackURI(2)
+
+	pageStarted := make(chan struct{}, 1)
+	pageRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	releasePage := func() { releaseOnce.Do(func() { close(pageRelease) }) }
+	t.Cleanup(releasePage)
+
+	sp := newTestSpclient(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case pageStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-pageRelease:
+		case <-r.Context().Done():
+			return
+		}
+		_ = json.NewEncoder(w).Encode(&connectpb.ContextPage{
+			PageUrl: "hm://page/1",
+			Tracks:  []*connectpb.ContextTrack{{Uri: u2, Uid: "u2"}},
+		})
+	})
+
+	tl, err := tracks.NewTrackListFromContext(context.Background(), noopLogger{}, sp, &connectpb.Context{
+		Uri: "spotify:playlist:rewind-pending-advance",
+		Pages: []*connectpb.ContextPage{{
+			PageUrl:     "hm://page/0",
+			NextPageUrl: "hm://page/1",
+			Tracks:      []*connectpb.ContextTrack{{Uri: u1, Uid: "u1"}},
+		}},
+	}, 0)
+	if err != nil {
+		t.Fatalf("new track list: %v", err)
+	}
+	if !tl.GoNext(context.Background()) {
+		t.Fatal("expected initial track u1")
+	}
+
+	h := newRunHarness(t, []string{u1})
+	src1 := seedActiveControllablePrimary(t, h, tl, u1, 60_000, 60_000)
+	var u2Loads atomic.Int32
+	h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+		if id.Uri() == u2 {
+			u2Loads.Add(1)
+		}
+		s, _ := newControllableTestStream(t, id.Uri(), 60_000)
+		return s, nil
+	}
+	h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+	h.start(t)
+
+	// Wait for end_guard to arm a pending pageActionAdvance across page 0 -> page 1.
+	select {
+	case <-pageStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected end_guard to trigger pending page advance")
+	}
+	if !h.player.advanceInFlight.Load() {
+		t.Fatal("expected advanceInFlight to be true while pageActionAdvance is pending")
+	}
+
+	// Rewinding (> 3s) via SkipPrev supersedes the pending advance and seeks to 0ms.
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandSkipPrev}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == golibrespot.NormalizeSpotifyId(u1) && u.ProgressMS < 3000 && u.Playing && u.Error == ""
+	})
+	if h.player.advanceInFlight.Load() {
+		t.Fatal("advanceInFlight remained wedged true after SkipPrev rewind superseded pending page advance")
+	}
+
+	// Complete the detached page fetch, advance to track end, and trigger natural EOF on u1: it must advance to u2.
+	releasePage()
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandSeek, Position: 59_980}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == golibrespot.NormalizeSpotifyId(u1) && u.ProgressMS >= 59_000 && u.Error == ""
+	})
+	src1.triggerEOF()
+
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == golibrespot.NormalizeSpotifyId(u2) && u.Playing && u.QueueIncluded && u.Error == ""
+	})
+	if u2Loads.Load() != 1 {
+		t.Fatalf("u2Loads = %d, want 1", u2Loads.Load())
+	}
+	if h.player.advanceInFlight.Load() {
+		t.Fatal("advanceInFlight remained set after subsequent natural EOF advance")
 	}
 }
 
