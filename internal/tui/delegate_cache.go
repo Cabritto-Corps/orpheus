@@ -46,8 +46,9 @@ func (c *delegateCache) put(k delegateKey, s string) {
 }
 
 type tabBarCacheKey struct {
-	width  int
-	active tab
+	width   int
+	active  tab
+	compact bool
 }
 
 // Output varies only by width and quantized fill cell, so one key covers a geometry.
@@ -117,9 +118,10 @@ func (d cachedDelegate) trackRow(m list.Model, index int, name, artist string, d
 	if durMS > 0 {
 		dur = fmtDuration(durMS)
 	}
-	avail := m.Width() - 2
-	nameW := max(4, avail-lipgloss.Width(dur)-2)
-	line := padCell(truncate(name, nameW), nameW) + dur
+	avail := max(0, m.Width()-2)
+	nameW := max(0, avail-lipgloss.Width(dur)-2)
+	line := fitCell(padCell(truncate(name, nameW), nameW)+dur, avail)
+	artist = truncate(artist, avail)
 	key := delegateKey{
 		width:    m.Width(),
 		height:   d.Height(),
@@ -192,7 +194,7 @@ func (d cachedDelegate) Render(w io.Writer, m list.Model, index int, item list.I
 		return
 	}
 	title := pi.Title()
-	desc := pi.Description()
+	desc := truncate(pi.Description(), max(0, m.Width()-2))
 	key := delegateKey{
 		width:    m.Width(),
 		height:   d.Height(),

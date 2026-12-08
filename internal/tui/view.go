@@ -25,8 +25,6 @@ const (
 	footerH = 1
 )
 
-const chromeH = headerH + tabBarH + playerBarH + footerH
-
 const bodyStartRow1Based = headerH + tabBarH + 1
 
 const minLeftW = 18
@@ -53,8 +51,12 @@ func tooSmallFrame(w, h int) bool {
 }
 
 func (m model) View() tea.View {
+	if m.ui.width <= 0 || m.ui.height <= 0 {
+		return tea.View{Content: "", AltScreen: true}
+	}
 	if tooSmallFrame(m.ui.width, m.ui.height) {
-		return tea.View{Content: m.styles.styleError.Render("terminal too small — please resize"), AltScreen: true}
+		warning := fitCell("terminal too small — please resize", m.ui.width)
+		return tea.View{Content: m.styles.styleError.Render(warning), AltScreen: true}
 	}
 	return tea.View{Content: m.mainView(), AltScreen: true}
 }
@@ -104,7 +106,11 @@ func (m model) pageView() string {
 		body = m.playbackScreenView()
 	}
 
-	parts := []string{header, tabBar, body, m.playerBarView()}
+	parts := []string{header, tabBar, body}
+	if m.transport.playbackErr != nil {
+		parts = append(parts, m.playbackErrorLine())
+	}
+	parts = append(parts, m.playerBarView())
 	switch {
 	case m.styles.transparentFrame():
 		// Selection and modal chrome keep their own backgrounds (they
@@ -113,6 +119,11 @@ func (m model) pageView() string {
 	default:
 		return m.styles.paintPage(lipgloss.JoinVertical(lipgloss.Left, parts...), m.ui.width)
 	}
+}
+
+func (m model) playbackErrorLine() string {
+	message := strings.Join(strings.Fields(m.transport.playbackErr.Error()), " ")
+	return fitCell(m.styles.styleError.Render("! "+message), m.ui.width)
 }
 
 // No per-profile quantization here: the v2 renderer downsamples raw
@@ -170,45 +181,50 @@ func (s *themeStyles) paintPage(frame string, width int) string {
 }
 
 type bodyLayout struct {
-	bodyH     int
-	leftW     int
-	rightW    int
-	coverCols int
-	coverRows int
+	compact            bool
+	split              bool
+	bodyH              int
+	bodyStartRow1Based int
+	leftW              int
+	rightW             int
+	coverCols          int
+	coverRows          int
 }
 
 func (m model) bodyLayout() bodyLayout {
-	bodyH := m.ui.height - chromeH
-	if m.ui.width <= 0 || m.ui.height <= 0 {
-		return bodyLayout{bodyH: bodyH, leftW: minLeftW, rightW: m.ui.width - minLeftW}
+	compact := m.ui.height >= 12 && m.ui.height <= 16
+	headerRows, tabRows, playerRows := headerH, tabBarH, playerBarH
+	if compact {
+		headerRows, tabRows, playerRows = 1, 1, 1
 	}
-	metaLines := 3
-	availH := max(bodyH-2-2-metaLines, 1)
-	maxRows := availH
-	coverRows := maxRows
-	coverCols := 2 * coverRows
-	leftW := max(coverCols+2, minLeftW)
-	maxLeftW := max(m.ui.width-minRightW, minLeftW)
-	if leftW > maxLeftW {
-		leftW = maxLeftW
+	errorRows := 0
+	if m.transport.playbackErr != nil {
+		errorRows = 1
 	}
-	innerW := leftW - 2
-	innerH := max(bodyH-2-metaLines, 1)
-	coverCols, coverRows = squareDims(innerW, innerH)
-	if coverCols < 2 {
-		coverCols = 2
+	bodyH := max(0, m.ui.height-headerRows-tabRows-playerRows-footerH-errorRows)
+	layout := bodyLayout{
+		compact:            compact,
+		bodyH:              bodyH,
+		bodyStartRow1Based: headerRows + tabRows + 1,
+		leftW:              max(0, m.ui.width),
 	}
-	if coverRows < 1 {
-		coverRows = 1
+	if m.ui.width <= 0 || m.ui.height <= 0 || compact || m.ui.width < 64 || m.ui.height < 17 {
+		return layout
 	}
-	rightW := max(m.ui.width-leftW, 0)
-	return bodyLayout{
-		bodyH:     bodyH,
-		leftW:     leftW,
-		rightW:    rightW,
-		coverCols: coverCols,
-		coverRows: coverRows,
+
+	coverRows := max(0, bodyH-2-3)
+	coverCols := coverRows * 2
+	leftW := min(m.ui.width-minRightW, max(minLeftW, coverCols+3))
+	coverCols, coverRows = squareDims(max(0, leftW-3), max(0, bodyH-5))
+	if coverCols < 6 || coverRows < 3 || m.ui.width-leftW < minRightW {
+		return layout
 	}
+	layout.split = true
+	layout.leftW = leftW
+	layout.rightW = m.ui.width - leftW
+	layout.coverCols = coverCols
+	layout.coverRows = coverRows
+	return layout
 }
 
 func (m model) currentCoverSizes() [][2]int {
@@ -216,7 +232,7 @@ func (m model) currentCoverSizes() [][2]int {
 		return nil
 	}
 	layout := m.bodyLayout()
-	if layout.coverCols <= 0 || layout.coverRows <= 0 {
+	if !layout.split || layout.coverCols <= 0 || layout.coverRows <= 0 {
 		return nil
 	}
 	return [][2]int{{layout.coverCols, layout.coverRows}}

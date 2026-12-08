@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
@@ -189,6 +190,9 @@ var settingsRootRows = []settingsRow{
 		},
 		adjust: func(m model, step int) (tea.Model, tea.Cmd) {
 			s := &m.ui.settings
+			if !s.crossfadeEnabled {
+				return m, nil
+			}
 			s.crossfadeSeconds = clampCrossfadeSeconds(s.crossfadeSeconds + float64(step))
 			s.restartRequiredCrossfade = true
 			m.saveAppSettings()
@@ -221,6 +225,9 @@ var settingsRootRows = []settingsRow{
 		},
 		adjust: func(m model, step int) (tea.Model, tea.Cmd) {
 			s := &m.ui.settings
+			if !s.cacheEnabled {
+				return m, nil
+			}
 			s.cacheSizeMB = clampCacheSizeMB(s.cacheSizeMB + int64(step)*256)
 			s.restartRequiredCache = true
 			m.saveAppSettings()
@@ -457,7 +464,10 @@ func (m model) handleSettingsCapture(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			s.captureKey = ""
 			s.pendingKey = ""
 			if err != nil {
+				s.saveErr = "key save failed: " + err.Error()
 				slog.Warn("rebind not persisted", "error", err)
+			} else {
+				s.saveErr = ""
 			}
 			return m, nil
 		}
@@ -531,9 +541,14 @@ func (m model) settingsKeysTable(w, h int) *table.Model {
 		{Title: "Action", Width: colsW - keyW},
 		{Title: "Key", Width: keyW},
 	}
-	rows := make([]table.Row, 0, len(settingsKeyActions))
-	for _, entry := range settingsKeyActions {
-		rows = append(rows, table.Row{entry.label, m.primaryKeyLabel(entry.action)})
+	shown, start := scrollRows(settingsKeyActions, m.ui.settings.keysCursor, max(1, h-1))
+	rows := make([]table.Row, 0, len(shown))
+	for i, entry := range shown {
+		cursor := "  "
+		if start+i == m.ui.settings.keysCursor {
+			cursor = "> "
+		}
+		rows = append(rows, table.Row{cursor + entry.label, m.primaryKeyLabel(entry.action)})
 	}
 	t := table.New(
 		table.WithColumns(cols),
@@ -544,7 +559,7 @@ func (m model) settingsKeysTable(w, h int) *table.Model {
 	t.SetHeight(h)
 	// Width is load-bearing: a zero-width viewport drops every row.
 	t.SetWidth(w)
-	t.SetCursor(m.ui.settings.keysCursor)
+	t.SetCursor(m.ui.settings.keysCursor - start)
 	return &t
 }
 
@@ -576,7 +591,7 @@ func (m model) themePickerView(modalW, innerH int) string {
 		colors := resolveThemeColors(name, overrides)
 		marker := "  "
 		if themePresetName(s.themePreset) == themePresetName(name) {
-			marker = "✓"
+			marker = "✓ "
 		}
 		bar := m.styles.swatchBar(themeSwatches(colors))
 		row := " " + marker + " " + padCell(name, 14) + " " + bar
@@ -599,7 +614,7 @@ func (m model) themePickerView(modalW, innerH int) string {
 
 func (m model) settingsModalView() string {
 	modalW := m.ui.width - 4
-	innerH := max(8, m.ui.height-headerH-2)
+	innerH := max(6, m.ui.height-2)
 
 	s := m.ui.settings
 
@@ -622,49 +637,76 @@ func (m model) settingsModalView() string {
 		return m.themePickerView(modalW, innerH)
 
 	case settingsModeKeys:
-		conflictCount := min(len(s.conflicts), maxConflictHintLines)
-		tableH := max(4, innerH-4-conflictCount)
+		bodyRows := max(0, innerH-4)
+		conflicts := sortedConflictActions(s.conflicts)
+		saveErrRows := 0
+		if s.saveErr != "" {
+			saveErrRows = 1
+		}
+		conflictBudget := max(0, bodyRows-saveErrRows-3)
+		shownConflicts := min(len(conflicts), maxConflictHintLines, conflictBudget)
+		hasConflictOverflow := len(conflicts) > shownConflicts
+		if hasConflictOverflow {
+			shownConflicts = max(0, shownConflicts-1)
+		}
+		conflictLines := make([]string, 0, shownConflicts+1)
+		for _, action := range conflicts[:shownConflicts] {
+			conflictLines = append(conflictLines, m.styles.styleError.Render("⚠ conflict: "+settingsActionLabel(action)))
+		}
+		if hasConflictOverflow && len(conflictLines) < conflictBudget {
+			conflictLines = append(conflictLines, m.styles.styleError.Render(fmt.Sprintf("⚠ %d more conflicts", len(conflicts)-shownConflicts)))
+		}
+		tableH := max(3, bodyRows-saveErrRows-len(conflictLines))
 		_, _, contentW := modalRect(m.ui.width, m.ui.height, modalW, innerH)
 		t := m.settingsKeysTable(contentW, tableH)
 		var body strings.Builder
-		body.WriteString("\n" + t.View() + "\n")
-		shown := 0
-		for _, action := range sortedConflictActions(s.conflicts) {
-			if shown == maxConflictHintLines {
-				body.WriteString(m.styles.styleError.Render("  ⚠ more conflicts…") + "\n")
-				break
-			}
-			body.WriteString(m.styles.styleError.Render("  ⚠ conflict: "+settingsActionLabel(action)) + "\n")
-			shown++
+		body.WriteString(t.View())
+		if s.saveErr != "" {
+			body.WriteString("\n" + m.styles.styleError.Render("⚠ "+truncate(s.saveErr, contentW-2)))
+		}
+		for _, line := range conflictLines {
+			body.WriteString("\n" + line)
 		}
 		return m.styles.modalFrame(m.ui.width, m.ui.height, m.styles.styleModalTitle.Render("Keybinds"),
 			m.styles.styleModalHint.Render(m.styles.hintLine([]key.Binding{withDesc(m.ui.keys.Select, "rebind"), withDesc(m.ui.keys.CloseModal, "back")}, modalW-modalContentInset)), body.String(), modalW, innerH)
 
 	default:
-		rows := make([]string, 0, len(settingsRootRows))
-		for i, row := range settingsRootRows {
+		bodyRows := max(0, innerH-4)
+		warnings := config.Warnings()
+		warningRows := 0
+		if len(warnings) > 0 {
+			warningRows = 1
+		}
+		saveErrRows := 0
+		if s.saveErr != "" {
+			saveErrRows = 1
+		}
+		hintRows := min(1, bodyRows)
+		rowBudget := max(0, bodyRows-hintRows-warningRows-saveErrRows)
+		window, start := scrollRows(settingsRootRows, s.cursor, rowBudget)
+		rows := make([]string, 0, len(window))
+		for offset, row := range window {
+			i := start + offset
 			rows = append(rows, m.styles.modalRow(row.label, row.value(m), s.cursor == i, modalW))
 		}
 		var body strings.Builder
-		body.WriteString("\n" + lipgloss.JoinVertical(lipgloss.Left, rows...) + "\n")
-		body.WriteString("\n" + m.styles.styleModalHint.Render(m.styles.hintLine([]key.Binding{withDesc(m.ui.keys.Select, "change"), m.ui.keys.VolUp, m.ui.keys.VolDown}, modalW-modalContentInset)) + "\n")
-		for _, row := range settingsRootRows {
-			if row.notice == nil {
-				continue
-			}
-			if hint := row.notice(&s); hint != "" {
-				body.WriteString(m.styles.styleError.Render("  "+hint) + "\n")
-			}
+		body.WriteString(lipgloss.JoinVertical(lipgloss.Left, rows...))
+		if hintRows > 0 {
+			body.WriteString("\n" + m.styles.styleModalHint.Render(m.styles.hintLine([]key.Binding{
+				withDesc(m.ui.keys.Select, "change"),
+				withDesc(m.ui.keys.VolUp, "adjust"),
+				withDesc(m.ui.keys.VolDown, "adjust"),
+			}, modalW-modalContentInset)))
 		}
 		if s.saveErr != "" {
-			body.WriteString(m.styles.styleError.Render("  ⚠ "+truncate(s.saveErr, modalW-modalContentInset-2)) + "\n")
+			body.WriteString("\n" + m.styles.styleError.Render("⚠ "+truncate(s.saveErr, modalW-modalContentInset-2)))
 		}
-		for i, w := range config.Warnings() {
-			if i == 2 {
-				body.WriteString(m.styles.styleError.Render("  ⚠ more config warnings…") + "\n")
-				break
+		if len(warnings) > 0 {
+			warning := "⚠ " + warnings[0]
+			if len(warnings) > 1 {
+				warning += fmt.Sprintf(" (+%d more)", len(warnings)-1)
 			}
-			body.WriteString(m.styles.styleError.Render("  ⚠ "+truncate(w, modalW-modalContentInset-2)) + "\n")
+			body.WriteString("\n" + m.styles.styleError.Render(truncate(warning, modalW-modalContentInset-2)))
 		}
 		return m.styles.modalFrame(m.ui.width, m.ui.height, m.styles.styleModalTitle.Render("Settings"),
 			m.styles.styleModalHint.Render(m.styles.hintLine([]key.Binding{m.ui.keys.CloseModal}, modalW-modalContentInset)), body.String(), modalW, innerH)

@@ -57,11 +57,16 @@ func rawOverlayPayload(t *testing.T, cmd tea.Cmd) string {
 	for len(pending) > 0 {
 		next := pending[0]
 		pending = pending[1:]
-		switch msg := next().(type) {
+		msg := next()
+		switch msg := msg.(type) {
 		case tea.RawMsg:
 			return fmt.Sprint(msg.Msg)
 		case tea.BatchMsg:
 			pending = append(pending, msg...)
+		default:
+			if raw, ok := terminalDeliveryFilter(nil, msg).(tea.RawMsg); ok {
+				return fmt.Sprint(raw.Msg)
+			}
 		}
 	}
 	t.Fatal("batched commands contained no overlay emission")

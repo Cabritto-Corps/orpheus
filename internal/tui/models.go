@@ -89,8 +89,11 @@ type browseModel struct {
 	// filterRestorable: bubbles resets the cursor to the top on filter open
 	// and never puts it back on cancel — / then esc would snap the preview
 	// art to another item otherwise.
-	filterRestorable bool
-	filterSavedIdx   int
+	filterRestorable       bool
+	filterSavedIdx         int
+	filterSavedRecent      trackItem
+	filterSavedRecentID    string
+	filterSavedRecentValid bool
 	// librarySettled: first library load resolved, success or failure.
 	// Refreshes must never re-blank the panels.
 	librarySettled          bool
@@ -119,6 +122,7 @@ type searchModel struct {
 
 type uiModel struct {
 	activeTab               tab
+	terminalBG              terminalBGState
 	helpOpen                bool
 	authLoginURL            string
 	authLoginOpen           bool

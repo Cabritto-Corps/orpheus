@@ -34,7 +34,12 @@ func parityProbeImage(tb testing.TB) image.Image {
 // The warm swap must cost a lookup on either side: the user asked for
 // kitty/pixelated parity within the same order of magnitude.
 func BenchmarkWarmSwapKittyLookup(b *testing.B) {
-	c := newImgCacheWithSelection("rendered", true, func(string) string { return "xterm-kitty" })
+	c := newImgCacheWithSelection("rendered", true, func(key string) string {
+		if key == "TERM" {
+			return "xterm-kitty"
+		}
+		return ""
+	})
 	img := parityProbeImage(b)
 	c.setImage("art", img, 40, 20)
 	b.ResetTimer()
@@ -81,7 +86,12 @@ func BenchmarkLoadPathHalfblockRender(b *testing.B) {
 }
 
 func TestOneFetchServesBothProtocols(t *testing.T) {
-	c := newImgCacheWithSelection("rendered", true, func(string) string { return "xterm-kitty" })
+	c := newImgCacheWithSelection("rendered", true, func(key string) string {
+		if key == "TERM" {
+			return "xterm-kitty"
+		}
+		return ""
+	})
 	if !c.beginLoad("art") {
 		t.Fatal("first load must start a fetch")
 	}

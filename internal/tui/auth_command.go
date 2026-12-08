@@ -20,7 +20,7 @@ func RunAuthLogin(ctx context.Context, cfg config.Config) (bool, error) {
 		setup.ui.width, setup.ui.height = 80, 24
 		setup.ui.authLoginOnly = true
 		setup.ui.clientIDSetupOpen = true
-		final, err := tea.NewProgram(setup).Run()
+		final, err := tea.NewProgram(setup, tea.WithFilter(terminalDeliveryFilter)).Run()
 		if err != nil {
 			return false, err
 		}
@@ -47,7 +47,7 @@ func RunAuthLogin(ctx context.Context, cfg config.Config) (bool, error) {
 	login.ui.authLoginOnly = true
 	login.ui.authLoginURL = session.AuthURL
 	login.ui.authLoginOpen = true
-	program := tea.NewProgram(login)
+	program := tea.NewProgram(login, tea.WithFilter(terminalDeliveryFilter))
 	go func() {
 		callbackCtx, callbackCancel := context.WithTimeout(loginCtx, 3*time.Minute)
 		defer callbackCancel()

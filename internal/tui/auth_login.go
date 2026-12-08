@@ -45,9 +45,9 @@ func (m model) handleAuthLoginKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		(keyMatches(msg, m.ui.keys.CloseModal) || keyMatches(msg, m.ui.keys.Select)) {
 		return m, tea.Quit
 	}
-	if keyMatches(msg, m.ui.keys.CloseModal) {
+	if msg.Code == tea.KeyEscape || keyMatches(msg, m.ui.keys.CloseModal) {
 		m.ui.authLoginOpen = false
-		m.ui.authLoginNotice = "Press L to reopen the Spotify login dialog."
+		m.ui.authLoginNotice = "Press l to reopen the Spotify login dialog."
 		return m, nil
 	}
 	if keyMatches(msg, m.ui.keys.Select) || keyMatches(msg, key.NewBinding(key.WithKeys("o"))) {
@@ -67,20 +67,26 @@ func (m model) authLoginModalView() string {
 		title = "Spotify playback sign-in required"
 		description = "This is separate from the Web API login."
 	}
-	body := lipgloss.JoinVertical(lipgloss.Left,
-		description,
-		m.authPlaybackDescription(),
-		"",
-		m.styles.modalRow("Open login page", "enter / o", false, modalW),
-		m.styles.modalRow("Copy login link", "c", false, modalW),
-	)
+	var body string
+	if m.bodyLayout().compact {
+		body = lipgloss.JoinVertical(lipgloss.Left,
+			m.styles.modalRow("Open login page", "enter / o", false, modalW),
+			m.styles.modalRow("Copy login link", "c", false, modalW),
+		)
+	} else {
+		body = lipgloss.JoinVertical(lipgloss.Left,
+			description,
+			m.authPlaybackDescription(),
+			"",
+			m.styles.modalRow("Open login page", "enter / o", false, modalW),
+			m.styles.modalRow("Copy login link", "c", false, modalW),
+		)
+	}
 	if m.ui.authLoginNotice != "" {
 		body = lipgloss.JoinVertical(lipgloss.Left, body, "", m.styles.styleModalHint.Render(m.ui.authLoginNotice))
 	}
-	hint := m.styles.styleModalHint.Render("enter open · c copy · esc close")
-	contentWidth := max(12, modalW-modalContentInset)
-	wrappedBody := lipgloss.NewStyle().Width(contentWidth).Render(body)
-	modalH := lipgloss.Height(wrappedBody) + 4
+	hint := m.styles.styleModalHint.Render("enter open · c copy · " + modalCloseHint(m.ui.keys.CloseModal))
+	modalH := contentSizedModalHeight(m.ui.width, m.ui.height, modalW, body)
 	return m.styles.modalFrame(
 		m.ui.width,
 		m.ui.height,

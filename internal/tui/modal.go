@@ -2,6 +2,7 @@ package tui
 
 import (
 	"image/color"
+	"strconv"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -37,12 +38,55 @@ func modalHeader(title, hint string, innerW int) string {
 	return title + strings.Repeat(" ", gap) + hint
 }
 
+func modalCloseHint(binding key.Binding) string {
+	bound := binding.Help().Key
+	if bound == "" || bound == "esc" {
+		return "esc close"
+	}
+	return bound + " / esc close"
+}
+
+func modalEditExitHint(binding key.Binding) string {
+	var controls []string
+	for _, name := range binding.Keys() {
+		if !printableBindingKey(name) && name != "esc" {
+			controls = append(controls, name)
+		}
+	}
+	if len(controls) == 0 {
+		return "esc stop editing"
+	}
+	return strings.Join(controls, " / ") + " / esc stop editing"
+}
+
+func printableBindingKey(name string) bool {
+	if strings.Contains(name, "+") {
+		return false
+	}
+	switch name {
+	case "enter", "esc", "tab", "up", "down", "left", "right", "home", "end", "pgup", "pgdown", "backspace", "delete", "insert":
+		return false
+	}
+	if len(name) >= 2 && name[0] == 'f' {
+		if _, err := strconv.Atoi(name[1:]); err == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // Single geometry engine: the clamp and the content-width rule
 // cannot drift apart.
 func modalRect(termW, termH, wantedW, wantedH int) (modalW, boxH, contentW int) {
 	modalW, boxH = modalGeometry(termW, termH, wantedW, wantedH)
 	contentW = max(12, modalW-modalContentInset)
 	return modalW, boxH, contentW
+}
+
+func contentSizedModalHeight(termW, termH, wantedW int, body string) int {
+	_, _, contentW := modalRect(termW, termH, wantedW, max(6, termH-2))
+	wrapped := lipgloss.NewStyle().Width(contentW).Render(body)
+	return max(6, lipgloss.Height(wrapped)+4)
 }
 
 // The single windowing implementation (theme picker, theme options,
@@ -63,20 +107,26 @@ func scrollRows[T any](rows []T, cursor, budget int) (window []T, start int) {
 // Open, resize and view must all derive here: they once sized
 // differently and every resize shrank the popup.
 func popupModalSize(termW, termH int) (modalW, listW, listH int) {
-	bodyH := max(8, termH-headerH-2)
+	bodyH := max(8, termH-2)
 	var boxH int
 	modalW, boxH, listW = modalRect(termW, termH, termW-4, bodyH)
-	return modalW, listW, max(2, boxH-2)
+	return modalW, listW, max(1, boxH-4)
 }
 
 // Modals own the whole frame: box on a full-frame scrim.
 func (s *themeStyles) modalFrame(termW, termH int, title, hint, body string, wantedW, wantedH int) string {
 	width, height := modalGeometry(termW, termH, wantedW, wantedH)
-	innerW := max(8, width-modalContentInset)
+	innerW := max(0, width-modalContentInset)
 
 	header := modalHeader(title, hint, innerW)
 	sep := s.styleModalHint.Render(strings.Repeat("─", innerW))
-	body = lipgloss.NewStyle().MaxHeight(max(2, height-2)).Render(body)
+	bodyRows := max(0, height-4)
+	body = strings.TrimRight(body, "\n")
+	if bodyRows == 0 {
+		body = ""
+	} else if body != "" {
+		body = lipgloss.NewStyle().Width(innerW).MaxHeight(bodyRows).Render(body)
+	}
 
 	box := s.styleModalBox.
 		Width(width).

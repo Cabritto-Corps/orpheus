@@ -8,6 +8,8 @@ import (
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 
 	"orpheus/internal/config"
 	"orpheus/internal/spotify"
@@ -20,15 +22,16 @@ type frameVariant struct {
 	tab      tab
 	playing  bool
 	hasQueue bool
-	modal    string // "", "help", "settings", "settings-theme", "settings-theme-options", "settings-keys", "settings-capture", "popup"
+	empty    bool
+	loading  bool
+	modal    string
 	erroring bool
 }
 
 func guardModel(tb testing.TB, v frameVariant) model {
 	tb.Helper()
 	m := newModel(tb.Context(), nil, config.Config{DeviceName: "orpheus"}, nil, nil, nil)
-	// Past the startup sync gate: the guard tests exercise steady-state frames.
-	m.browse.librarySettled = true
+	m.browse.librarySettled = !v.loading
 	m.ui.width = v.width
 	m.ui.height = v.height
 	m.ui.nerdFonts = false
@@ -37,7 +40,7 @@ func guardModel(tb testing.TB, v frameVariant) model {
 		m.transport.status = &spotify.PlaybackStatus{
 			DeviceName: "orpheus test device with a rather long name",
 			TrackID:    "spotify:track:7GhIk7Il098yCjg4BQjzvb",
-			TrackName:  "An Absurdly Long Track Title That Must Truncate Somewhere 🎵 Émoji Cömbo",
+			TrackName:  "An Absurdly Long Track Title That Must Truncate Somewhere 界e\u0301 🎵 Émoji Cömbo",
 			ArtistName: "An Artist With A Very Long Name And A Sequel",
 			AlbumName:  "Some Album Title That Is Also Fairly Long (Deluxe Edition)",
 			Playing:    v.playing,
@@ -57,26 +60,28 @@ func guardModel(tb testing.TB, v frameVariant) model {
 		}
 		m.transport.stableQueueLen = len(m.transport.queue)
 	}
-	items := make([]list.Item, 40)
-	for i := range items {
-		items[i] = playlistItem{summary: spotify.PlaylistSummary{
-			ID:         fmt.Sprintf("pl%d", i),
-			URI:        fmt.Sprintf("spotify:playlist:pl%d", i),
-			Name:       fmt.Sprintf("Playlist number %d with a long name that wraps", i),
-			Owner:      "A Owner Name",
-			TrackCount: 42,
-		}}
+	if !v.empty {
+		items := make([]list.Item, 40)
+		for i := range items {
+			items[i] = playlistItem{summary: spotify.PlaylistSummary{
+				ID:         fmt.Sprintf("pl%d", i),
+				URI:        fmt.Sprintf("spotify:playlist:pl%d", i),
+				Name:       fmt.Sprintf("Playlist number %d with a long name that wraps", i),
+				Owner:      "A Owner Name",
+				TrackCount: 42,
+			}}
+		}
+		m.browse.playlistList.SetItems(items)
+		m.browse.albumList.SetItems(items[:20])
+		recent := make([]list.Item, 10)
+		for i := range recent {
+			recent[i] = trackItem{item: spotify.QueueItem{Name: fmt.Sprintf("Recent song %d", i), Artist: "Saved artist", DurationMS: 180000}}
+		}
+		m.browse.recentsList.SetItems(recent)
 	}
-	m.browse.playlistList.SetItems(items)
-	m.browse.albumList.SetItems(items[:20])
-	recent := make([]list.Item, 10)
-	for i := range recent {
-		recent[i] = trackItem{item: spotify.QueueItem{Name: fmt.Sprintf("Recent song %d", i), Artist: "Saved artist", DurationMS: 180000}}
-	}
-	m.browse.recentsList.SetItems(recent)
 	if v.erroring {
-		m.browse.playlistsErr = fmt.Errorf("429 too many requests")
-		m.transport.playbackErr = fmt.Errorf("playback unavailable")
+		m.browse.playlistsErr = fmt.Errorf("429 too many requests: %s", strings.Repeat("quota exceeded 界e\u0301 ", 16))
+		m.transport.playbackErr = fmt.Errorf("playback unavailable: %s", strings.Repeat("service timeout 界e\u0301 ", 16))
 	}
 	m2, err := m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: v.width, Height: v.height})
 	if err != nil {
@@ -104,6 +109,19 @@ func guardModel(tb testing.TB, v frameVariant) model {
 		m = m2.(model)
 		m.ui.settings.mode = settingsModeCapture
 		m.ui.settings.captureKey = "play_pause"
+	case "settings-warning":
+		m2, _ := m.openSettings()
+		m = m2.(model)
+		m.ui.settings.saveErr = "save failed: " + strings.Repeat("permission denied 界e\u0301 ", 8)
+	case "client-id":
+		m.ui.clientIDSetupOpen = true
+		m.ui.clientIDEditing = true
+		m.ui.clientIDNotice = "Could not save Client ID: " + strings.Repeat("permission denied ", 4)
+		m.ui.config.RedirectURI = "http://127.0.0.1:8989/callback"
+	case "auth-login":
+		m.ui.authLoginOpen = true
+		m.ui.authLoginURL = "https://accounts.spotify.com/authorize?client_id=example&redirect_uri=http%3A%2F%2F127.0.0.1%3A8989%2Fcallback"
+		m.ui.authLoginNotice = "Login page opened. " + strings.Repeat("Complete authorization in your browser. ", 2)
 	case "help":
 		m.ui.helpOpen = true
 		m.ensureHelpViewport()
@@ -151,19 +169,27 @@ func assertFrameContract(t *testing.T, name string, frame string, w, h int) {
 }
 
 func TestViewFrameContract(t *testing.T) {
-	sizes := [][2]int{{40, 12}, {50, 16}, {60, 20}, {80, 24}, {120, 40}}
+	sizes := [][2]int{
+		{1, 1}, {30, 10}, {39, 12}, {40, 11}, {40, 12}, {41, 13},
+		{40, 13}, {40, 14}, {40, 15}, {40, 16}, {40, 17},
+		{45, 16}, {46, 16}, {47, 16}, {53, 17}, {54, 17}, {55, 17},
+		{63, 17}, {64, 17}, {65, 17}, {79, 17}, {80, 17}, {81, 17},
+		{50, 16}, {60, 20}, {80, 24}, {120, 40},
+		{71, 20}, {72, 20}, {73, 20}, {55, 20}, {56, 20}, {57, 20},
+		{39, 20}, {40, 20}, {41, 20},
+	}
 	for _, size := range sizes {
 		for _, tb := range []tab{tabRecents, tabPlaylists, tabAlbums, tabSearch, tabPlayer} {
-			for _, playing := range []bool{true, false} {
-				for _, variant := range []frameVariant{
-					{name: "plain", hasQueue: true},
-					{name: "errors", hasQueue: true, erroring: true},
-				} {
-					variant.width, variant.height, variant.tab, variant.playing = size[0], size[1], tb, playing
-					name := fmt.Sprintf("%dx%d/%s/%s/%s", size[0], size[1], tabName(variant.tab), variant.name, map[bool]string{true: "playing", false: "idle"}[playing])
-					m := guardModel(t, variant)
-					assertFrameContract(t, name, m.View().Content, variant.width, variant.height)
-				}
+			for _, variant := range []frameVariant{
+				{name: "playing", hasQueue: true, playing: true},
+				{name: "idle", hasQueue: true},
+				{name: "empty", empty: true},
+				{name: "errors", hasQueue: true, erroring: true},
+			} {
+				variant.width, variant.height, variant.tab = size[0], size[1], tb
+				name := fmt.Sprintf("%dx%d/%s/%s", size[0], size[1], tabName(tb), variant.name)
+				m := guardModel(t, variant)
+				assertFrameContract(t, name, m.View().Content, variant.width, variant.height)
 			}
 		}
 	}
@@ -205,13 +231,180 @@ func TestViewFrameContractBackgroundModes(t *testing.T) {
 	}
 }
 
+func TestViewFrameContractColorProfiles(t *testing.T) {
+	profiles := []struct {
+		name    string
+		mode    colorprofile.Profile
+		term    string
+		noColor string
+	}{
+		{name: "ascii-no-color", mode: colorprofile.Ascii, term: "dumb", noColor: "1"},
+		{name: "ansi", mode: colorprofile.ANSI256, term: "xterm-256color", noColor: "0"},
+		{name: "truecolor", mode: colorprofile.TrueColor, term: "xterm-256color", noColor: "0"},
+	}
+	for _, profile := range profiles {
+		t.Run(profile.name, func(t *testing.T) {
+			t.Setenv("TERM", profile.term)
+			t.Setenv("NO_COLOR", profile.noColor)
+			for _, tb := range []tab{tabRecents, tabPlaylists, tabAlbums, tabSearch, tabPlayer} {
+				variant := frameVariant{name: profile.name, width: 80, height: 24, tab: tb, playing: true, hasQueue: true, erroring: true}
+				m := guardModel(t, variant)
+				m.styles.colorProfile = profile.mode
+				m.rethemeBrowseLists()
+				assertFrameContract(t, profile.name+"/"+tabName(tb), m.View().Content, variant.width, variant.height)
+			}
+		})
+	}
+}
+
+func TestTabBarCompactAbbreviationsAndActiveMarker(t *testing.T) {
+	want := map[tab]string{
+		tabPlaylists: ">List",
+		tabAlbums:    ">Alb",
+		tabRecents:   ">Recent",
+		tabSearch:    ">Find",
+		tabPlayer:    ">Play",
+	}
+	for _, tb := range []tab{tabPlaylists, tabAlbums, tabRecents, tabSearch, tabPlayer} {
+		m := guardModel(t, frameVariant{width: 40, height: 12, tab: tb})
+		bar := ansi.Strip(m.tabBarView())
+		if !strings.Contains(bar, want[tb]) {
+			t.Errorf("active tab %s missing compact marker %q: %q", tabName(tb), want[tb], bar)
+		}
+		if w := lipgloss.Width(bar); w > 40 {
+			t.Errorf("active tab %s: compact bar width %d exceeds 40", tabName(tb), w)
+		}
+	}
+}
+
+func TestSplitBreakpointAndCoverBudgetSharedByEveryTab(t *testing.T) {
+	cases := []struct {
+		width, height int
+		wantSplit     bool
+	}{{63, 17, false}, {64, 17, true}, {65, 17, true}, {80, 16, false}, {80, 17, true}}
+	for _, size := range cases {
+		for _, tb := range []tab{tabRecents, tabPlaylists, tabAlbums, tabSearch, tabPlayer} {
+			m := guardModel(t, frameVariant{width: size.width, height: size.height, tab: tb, hasQueue: true})
+			layout := m.bodyLayout()
+			if layout.split != size.wantSplit {
+				t.Errorf("%s %dx%d split=%v, want %v", tabName(tb), size.width, size.height, layout.split, size.wantSplit)
+			}
+			if !layout.split {
+				continue
+			}
+			if layout.rightW < minRightW || layout.coverCols < 6 || layout.coverRows < 3 {
+				t.Errorf("%s %dx%d has unusable split budget: %+v", tabName(tb), size.width, size.height, layout)
+			}
+			cover := m.coverArt(layout.coverCols, layout.coverRows)
+			wantRow := layout.bodyStartRow1Based + 2
+			if cover.framed {
+				wantRow++
+			}
+			if cover.empty() || cover.row != wantRow {
+				t.Errorf("%s %dx%d artwork does not share body origin: rect=%+v layout=%+v", tabName(tb), size.width, size.height, cover, layout)
+			}
+		}
+	}
+}
+
 func TestViewFrameContractModals(t *testing.T) {
-	sizes := [][2]int{{40, 12}, {50, 16}, {80, 24}, {120, 40}}
+	sizes := [][2]int{{39, 20}, {40, 12}, {41, 20}, {50, 16}, {80, 24}, {120, 40}}
 	for _, size := range sizes {
-		for _, modal := range []string{"settings", "settings-theme", "settings-theme-options", "settings-keys", "settings-capture", "help", "popup", "artist-choice"} {
+		for _, modal := range []string{"settings", "settings-warning", "settings-theme", "settings-theme-options", "settings-keys", "settings-capture", "help", "popup", "artist-choice", "client-id", "auth-login"} {
 			variant := frameVariant{name: modal, width: size[0], height: size[1], tab: tabPlayer, playing: true, hasQueue: true, modal: modal}
 			m := guardModel(t, variant)
 			assertFrameContract(t, fmt.Sprintf("modal-%s-%dx%d", modal, size[0], size[1]), m.View().Content, variant.width, variant.height)
+		}
+	}
+}
+
+func TestStartupGateUsesOneFrameAcrossTabs(t *testing.T) {
+	for _, size := range [][2]int{{40, 12}, {80, 24}} {
+		for _, tb := range []tab{tabRecents, tabPlaylists, tabAlbums, tabSearch, tabPlayer} {
+			m := guardModel(t, frameVariant{width: size[0], height: size[1], tab: tb, loading: true, hasQueue: true})
+			m.transport.playerConnecting = true
+			waiting := m.View().Content
+			name := fmt.Sprintf("startup/%dx%d/%s", size[0], size[1], tabName(tb))
+			assertFrameContract(t, name+"/held", waiting, size[0], size[1])
+			if !strings.Contains(waiting, startupText) {
+				t.Fatalf("%s: startup gate did not hold the body: %q", name, waiting)
+			}
+
+			m.transport.playerConnecting = false
+			m.transport.statePushSeen = true
+			m.browse.librarySettled = true
+			released := m.View().Content
+			assertFrameContract(t, name+"/released", released, size[0], size[1])
+			if strings.Contains(released, startupText) {
+				t.Fatalf("%s: startup gate did not release atomically: %q", name, released)
+			}
+		}
+	}
+}
+
+func TestCompactModalActionsAndSaveErrorsRemainVisible(t *testing.T) {
+	client := guardModel(t, frameVariant{width: 40, height: 12, tab: tabPlayer, modal: "client-id"})
+	clientFrame := client.View().Content
+	for _, want := range []string{"Redirect URI", "127.0.0.1", "Editing Client ID", "Save Client ID", "Could not save Client ID"} {
+		if !strings.Contains(clientFrame, want) {
+			t.Errorf("client-ID modal lost %q at 40x12: %q", want, clientFrame)
+		}
+	}
+
+	auth := guardModel(t, frameVariant{width: 40, height: 12, tab: tabPlayer, modal: "auth-login"})
+	authFrame := auth.View().Content
+	for _, want := range []string{"Open login page", "Copy login link"} {
+		if !strings.Contains(authFrame, want) {
+			t.Errorf("auth modal lost action %q at 40x12: %q", want, authFrame)
+		}
+	}
+
+	settings := guardModel(t, frameVariant{width: 40, height: 12, tab: tabPlayer, modal: "settings-warning"})
+	settings.ui.settings.cursor = len(settingsRootRows) - 1
+	settingsFrame := settings.View().Content
+	assertFrameContract(t, "settings/save-error", settingsFrame, 40, 12)
+	if !strings.Contains(settingsFrame, "save failed") {
+		t.Fatalf("settings hid the save error under its rows at 40x12: %q", settingsFrame)
+	}
+}
+
+func TestSettingsConflictAndSaveErrorBudgetAtCompactSize(t *testing.T) {
+	m := guardModel(t, frameVariant{width: 40, height: 12, tab: tabPlayer, modal: "settings-keys"})
+	m.ui.settings.saveErr = "key save failed: permission denied"
+	m.ui.settings.conflicts = map[string]bool{
+		"play_pause": true, "next": true, "prev": true, "shuffle": true, "loop": true,
+	}
+	frame := m.View().Content
+	assertFrameContract(t, "settings-keys/conflicts", frame, 40, 12)
+	if !strings.Contains(frame, "key save failed") {
+		t.Fatalf("keybind save failure was hidden by conflicts: %q", frame)
+	}
+	if !strings.Contains(frame, "more conflicts") {
+		t.Fatalf("overflow conflict count was not shown: %q", frame)
+	}
+}
+
+func TestSettingsWarningsAndSaveErrorStayVisibleAtCompactSize(t *testing.T) {
+	t.Setenv("ORPHEUS_CONFIG_DIR", t.TempDir())
+	t.Setenv("orpheus_crossfade_seconds", "not-a-number")
+	if _, err := config.LoadFromEnv(); err != nil {
+		t.Fatalf("load warning fixture: %v", err)
+	}
+	defer func() {
+		t.Setenv("orpheus_crossfade_seconds", "")
+		_, _ = config.LoadFromEnv()
+	}()
+	if len(config.Warnings()) == 0 {
+		t.Fatal("invalid config value did not populate the Settings warning")
+	}
+
+	m := guardModel(t, frameVariant{width: 40, height: 12, tab: tabPlayer, modal: "settings-warning"})
+	m.ui.settings.cursor = len(settingsRootRows) - 1
+	frame := m.View().Content
+	assertFrameContract(t, "settings/warnings", frame, 40, 12)
+	for _, want := range []string{"orpheus_crossfade_seconds", "save failed"} {
+		if !strings.Contains(frame, want) {
+			t.Errorf("compact Settings hid %q with warnings and a save error: %q", want, frame)
 		}
 	}
 }
