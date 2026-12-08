@@ -130,7 +130,7 @@ func (m model) handleTickMsg() (tea.Model, tea.Cmd) {
 	}
 	if m.ui.activeTab == tabPlayer && m.transport.status != nil {
 		url := strings.TrimSpace(m.transport.status.AlbumImageURL)
-		if url != "" && m.ui.imgs.shouldQueueLoadWithCooldown(url, imageFetchFailCooldown) {
+		if url != "" && m.ui.imgs.shouldQueueLoadWithCooldown(url, imageFetchPriorityFailCooldown) {
 			playerCoverCmd = m.loadImageCmd(url, true)
 			m.ui.playerCoverRefreshTick = 0
 		} else if m.ui.playerCoverRefreshTick >= playerCoverRefreshEvery {
