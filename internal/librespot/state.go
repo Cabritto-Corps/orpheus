@@ -278,19 +278,20 @@ func (p *AppPlayer) deliverConnectPutWithRetry(ctx context.Context, job connectP
 		}
 		delay := connectPutBackoffDelay(err, attempt)
 		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-p.connectPutLane.wake:
-			timer.Stop()
-			if job.connGen < p.latestConnGen.Load() {
+	waitRetry:
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
 				return
+			case <-p.connectPutLane.wake:
+				if job.connGen < p.latestConnGen.Load() || (job.replaceable && p.connectPutLane.hasPending(p.latestConnGen.Load())) {
+					timer.Stop()
+					return
+				}
+			case <-timer.C:
+				break waitRetry
 			}
-			if job.replaceable && p.connectPutLane.hasPending(p.latestConnGen.Load()) {
-				return
-			}
-		case <-timer.C:
 		}
 	}
 }

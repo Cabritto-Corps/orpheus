@@ -615,7 +615,7 @@ func (p *AppPlayer) continueAdvanceLoop(adv *advanceLoopState) {
 		if occ, ok := p.currentContextOccurrence(); ok {
 			if _, seen := adv.visited[occ]; seen {
 				p.advanceInFlight.Store(false)
-				p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available")
+				p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available", adv.reqToken)
 				replyDealer(adv.dealerReq, false)
 				return
 			}
@@ -624,7 +624,7 @@ func (p *AppPlayer) continueAdvanceLoop(adv *advanceLoopState) {
 		adv.visits++
 		if adv.visits > maxDeadTrackVisits {
 			p.advanceInFlight.Store(false)
-			p.stopOnUnplayableExhaustion("playback stopped: too many unavailable tracks")
+			p.stopOnUnplayableExhaustion("playback stopped: too many unavailable tracks", adv.reqToken)
 			replyDealer(adv.dealerReq, false)
 			return
 		}
@@ -648,7 +648,7 @@ func (p *AppPlayer) continueAdvanceLoop(adv *advanceLoopState) {
 func (p *AppPlayer) stepAdvanceCandidateAsync(adv *advanceLoopState) bool {
 	if p.state == nil || p.state.tracks == nil {
 		p.advanceInFlight.Store(false)
-		p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available")
+		p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available", adv.reqToken)
 		replyDealer(adv.dealerReq, false)
 		return false
 	}
@@ -676,7 +676,7 @@ func (p *AppPlayer) stepAdvanceCandidateAsync(adv *advanceLoopState) bool {
 	_, hasNext := p.advanceToNextCandidate(context.Background())
 	if !hasNext {
 		p.advanceInFlight.Store(false)
-		p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available")
+		p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available", adv.reqToken)
 		replyDealer(adv.dealerReq, false)
 		return false
 	}
@@ -740,6 +740,7 @@ func (p *AppPlayer) startTrackLoadAsync(
 		return
 	}
 
+	prevPaused := p.state.player.IsPaused
 	trackPosition := max(p.state.player.PositionAsOfTimestamp, 0)
 	golibrespot.UpdateTimestamp(p.state.player, 0)
 	if p.state.player.PositionAsOfTimestamp < 0 {
@@ -770,12 +771,14 @@ func (p *AppPlayer) startTrackLoadAsync(
 
 	idVal := *spotId
 	fromStaged := staged != nil
-	gen, opCtx, opCancel := p.beginLoad(dealerReq)
+	gen, opCtx, opCancel := p.beginLoad(dealerReq, adv != nil)
 	p.submitLoadJob(loadJob{
-		gen:       gen,
-		ctx:       opCtx,
-		cancel:    opCancel,
-		dealerReq: dealerReq,
+		gen:               gen,
+		ctx:               opCtx,
+		cancel:            opCancel,
+		dealerReq:         dealerReq,
+		staged:            staged,
+		promotedSecondary: promotedSecondary,
 		run: func(jobCtx context.Context) loadOpResult {
 			loadCtx, cancel := context.WithTimeout(jobCtx, trackTransitionTimeout)
 			defer cancel()
@@ -788,7 +791,7 @@ func (p *AppPlayer) startTrackLoadAsync(
 					return loadOpResult{
 						err: createErr,
 						apply: func(ap *AppPlayer) {
-							ap.handleTrackLoadFailureOnOwner(uri, reason, opGen, reqToken, dealerReq, adv, fmt.Errorf("failed creating stream for %s: %w", idVal, createErr))
+							ap.handleTrackLoadFailureOnOwner(uri, reason, opGen, reqToken, dealerReq, adv, prevPaused, fmt.Errorf("failed creating stream for %s: %w", idVal, createErr))
 						},
 					}
 				}
@@ -805,7 +808,7 @@ func (p *AppPlayer) startTrackLoadAsync(
 					promotedSecondary: promotedSecondary,
 					err:               installErr,
 					apply: func(ap *AppPlayer) {
-						ap.handleTrackLoadFailureOnOwner(uri, reason, opGen, reqToken, dealerReq, adv, installErr)
+						ap.handleTrackLoadFailureOnOwner(uri, reason, opGen, reqToken, dealerReq, adv, prevPaused, installErr)
 					},
 				}
 			}
@@ -871,6 +874,7 @@ func (p *AppPlayer) handleTrackLoadFailureOnOwner(
 	reqToken int,
 	dealerReq *dealer.Request,
 	adv *advanceLoopState,
+	prevPaused bool,
 	err error,
 ) {
 	if errors.Is(err, context.Canceled) {
@@ -894,7 +898,7 @@ func (p *AppPlayer) handleTrackLoadFailureOnOwner(
 		p.runtime.Log.WithError(err).Infof("skipping unplayable media (attempt %d/%d): %s", adv.attempts, maxUnplayableRealLoads, uri)
 		if adv.attempts >= maxUnplayableRealLoads {
 			p.advanceInFlight.Store(false)
-			p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available")
+			p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available", adv.reqToken)
 			replyDealer(dealerReq, false)
 			return
 		}
@@ -907,6 +911,7 @@ func (p *AppPlayer) handleTrackLoadFailureOnOwner(
 	// Retain the active stream on recoverable preparation failure; clear buffering if a stream is live.
 	if p.primaryStream != nil {
 		p.state.player.IsBuffering = false
+		golibrespot.SetPaused(p.state.player, prevPaused)
 	} else {
 		p.setPlayerTransportState(false, false, false)
 	}

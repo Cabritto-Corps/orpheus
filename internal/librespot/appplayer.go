@@ -91,7 +91,11 @@ type AppPlayer struct {
 	activeStreamGen         uint64
 
 	// outputOpMu serializes SetPrimaryStream / output recreation without touching Run state.
-	outputOpMu sync.Mutex
+	outputOpMu      sync.Mutex
+	outputStream    *player.Stream
+	outputStreamGen uint64
+	outputSecondary *player.Stream
+	outputStopGen   uint64
 
 	// autoplaySourceContextURI remembers the playlist/track context that
 	// produced a Spotify autoplay station so subsequent station rollovers can
@@ -278,7 +282,6 @@ func (p *AppPlayer) emitCommandFailure(opGen uint64, reqToken int, msg string, t
 	if terminal {
 		p.setTerminalError(opGen, reqToken, msg)
 	}
-	p.emitPlaybackStateLight()
 	errUpdate := p.buildPlaybackStateUpdate(false)
 	if errUpdate == nil {
 		errUpdate = &PlaybackStateUpdate{}
@@ -815,9 +818,14 @@ func (p *AppPlayer) prepareTransferTrackList(ctx context.Context, transferState 
 
 	contextSpotType := golibrespot.InferSpotifyIdTypeFromContextUri(resolvedCtx.Uri)
 	if uid := transferState.CurrentSession.GetCurrentUid(); !refusedFallback && uid != "" && playingQueuedTrack(queue, current) &&
-		ctxTracks.Seek(ctx, tracks.ContextTrackComparator(contextSpotType, &connectpb.ContextTrack{Uid: uid})) == nil &&
-		ctxTracks.GoPrev() {
-		p.runtime.Log.Debugf("transfer plays a queued track, context resumes at %s", uid)
+		ctxTracks.Seek(ctx, tracks.ContextTrackComparator(contextSpotType, &connectpb.ContextTrack{Uid: uid})) == nil {
+		if ctxTracks.GoPrev() {
+			p.runtime.Log.Debugf("transfer plays a queued track, context resumes at %s", uid)
+		} else if ctxTracks.GoBeforeStart(ctx) {
+			p.runtime.Log.Debugf("transfer plays a queued track ahead of context start %s", uid)
+		}
+	} else if !refusedFallback && playingQueuedTrack(queue, current) && ctxTracks.GoBeforeStart(ctx) {
+		p.runtime.Log.Debugf("transfer plays a queued track ahead of context start (uid %q not found)", transferState.CurrentSession.GetCurrentUid())
 	} else if current != nil && (len(current.Uri) > 0 || len(current.Gid) > 0) {
 		currentTrack := golibrespot.ContextTrackToProvidedTrack(contextSpotType, current)
 		if err := ctxTracks.TrySeek(ctx, tracks.ProvidedTrackComparator(contextSpotType, currentTrack)); err != nil {
@@ -896,7 +904,9 @@ func (p *AppPlayer) startTransferAsync(transferState *connectpb.TransferState, s
 					err: err,
 					apply: func(ap *AppPlayer) {
 						ap.runtime.Log.WithError(err).Warn("transfer context resolution failed; abandoning transfer")
-						ap.abandonTransfer()
+						if !continuation {
+							ap.abandonTransfer()
+						}
 						replyDealer(dealerReq, false)
 					},
 				}
@@ -905,7 +915,9 @@ func (p *AppPlayer) startTransferAsync(transferState *connectpb.TransferState, s
 				apply: func(ap *AppPlayer) {
 					if commitErr := ap.commitTransferOnOwner(ap.ownerContext(), tsCopy, prep, sentBy, pause, continuation, keptStream, opGen, dealerReq); commitErr != nil {
 						ap.runtime.Log.WithError(commitErr).Warn("failed committing transferred playback")
-						ap.abandonTransfer()
+						if !continuation {
+							ap.abandonTransfer()
+						}
 						replyDealer(dealerReq, false)
 					}
 				},
@@ -1000,18 +1012,9 @@ func (p *AppPlayer) continueTransferredPlayback(ctx context.Context, playback *c
 // abandonTransfer rolls back a claimed transfer that could not be loaded while
 // leaving the device active and idle so the caller can start another item.
 func (p *AppPlayer) abandonTransfer() {
-	if p.primaryStream != nil || p.installedStream != nil {
-		p.resetPlaybackCaches(true)
-		if p.player != nil {
-			p.player.Stop()
-		}
-		if p.installedStream != nil && p.installedStream != p.primaryStream {
-			closeStreamAsync(p.installedStream)
-		}
-		closeStreamAsync(p.primaryStream)
-		p.primaryStream = nil
-		p.installedStream = nil
-	}
+	p.cancelActiveLoad()
+	p.stopPlayerOutput()
+	p.resetPlaybackCaches(true)
 	p.installTrackList(nil)
 	p.state.queueID = 0
 	p.state.player.ContextUri = ""
@@ -1159,14 +1162,35 @@ func (p *AppPlayer) Close() {
 
 		// Stop the player (output goroutine) before freeing cgo decoders; reversed,
 		// the output goroutine reads a closed stream.
+		p.outputOpMu.Lock()
+		p.outputStopGen++
+		p.latestLoadGen.Add(1)
 		if p.player != nil {
 			p.player.Close()
 		}
-		closeStream(p.primaryStream)
-		if p.installedStream != nil && p.installedStream != p.primaryStream {
-			closeStream(p.installedStream)
+		outputStream, outputSecondary := p.outputStream, p.outputSecondary
+		p.outputStream, p.outputSecondary = nil, nil
+		p.outputOpMu.Unlock()
+		for {
+			select {
+			case job := <-p.loadJobs:
+				p.releaseStagedLoad(job)
+				if job.cancel != nil {
+					job.cancel()
+				}
+				replyDealer(job.dealerReq, false)
+			default:
+				goto drained
+			}
 		}
-		closeStream(p.secondaryStream)
+	drained:
+		seen := make(map[*player.Stream]bool)
+		for _, stream := range []*player.Stream{outputStream, outputSecondary, p.primaryStream, p.installedStream, p.secondaryStream} {
+			if stream != nil && !seen[stream] {
+				seen[stream] = true
+				closeStream(stream)
+			}
+		}
 		p.clearTransitionStreamCache()
 		stopTimer(p.prefetchTimer)
 		stopTimer(p.shuffleRefreshTimer)

@@ -64,13 +64,36 @@ func (p *AppPlayer) prefetchCandidateIDs() []golibrespot.SpotifyId {
 }
 
 func (p *AppPlayer) clearSecondaryStream() {
-	if p.secondaryStream != nil {
-		if p.player != nil {
-			p.player.SetSecondaryStream(nil)
-		}
-		closeStreamAsync(p.secondaryStream)
+	stream := p.secondaryStream
+	p.outputOpMu.Lock()
+	if stream != nil && p.outputSecondary == stream && p.player != nil {
+		p.player.SetSecondaryStream(nil)
+		p.outputSecondary = nil
 	}
+	p.outputOpMu.Unlock()
+	closeStreamAsync(stream)
 	p.secondaryStream = nil
+	p.secondaryStreamStagedAt = time.Time{}
+}
+
+func (p *AppPlayer) stopPlayerOutput() {
+	p.outputOpMu.Lock()
+	p.outputStopGen++
+	p.loadGen = p.latestLoadGen.Add(1)
+	if p.player != nil {
+		p.player.Stop()
+	}
+	primary, secondary := p.outputStream, p.outputSecondary
+	p.outputStream, p.outputSecondary = nil, nil
+	p.outputOpMu.Unlock()
+	seen := make(map[*player.Stream]bool)
+	for _, stream := range []*player.Stream{primary, secondary, p.primaryStream, p.installedStream, p.secondaryStream} {
+		if stream != nil && !seen[stream] {
+			seen[stream] = true
+			closeStreamAsync(stream)
+		}
+	}
+	p.primaryStream, p.installedStream, p.secondaryStream = nil, nil, nil
 	p.secondaryStreamStagedAt = time.Time{}
 }
 
@@ -372,7 +395,10 @@ func (p *AppPlayer) handlePrefetchResult(res prefetchResult) {
 	if res.nextURI == res.target.Uri() && p.secondaryStream == nil {
 		p.secondaryStream = res.stream
 		p.secondaryStreamStagedAt = time.Now()
+		p.outputOpMu.Lock()
 		p.player.SetSecondaryStream(res.stream.Source)
+		p.outputSecondary = res.stream
+		p.outputOpMu.Unlock()
 	} else {
 		p.putTransitionCachedStream(res.target, res.stream)
 	}
@@ -971,23 +997,37 @@ func (p *AppPlayer) loadCurrentTrack(ctx context.Context, paused, drop bool) err
 			}
 		}
 	}
+	p.outputOpMu.Lock()
 	if err := p.player.SetPrimaryStream(p.primaryStream.Source, paused, drop); err != nil {
 		failed := p.primaryStream
 		p.primaryStream = oldStream
 		oldStream = nil
-		if promotedSecondary {
+		if promotedSecondary && p.outputSecondary == failed {
 			// The alias survived SetPrimaryStream; clear it so the dead stream cannot
 			// auto-promote when the old track ends.
 			p.player.SetSecondaryStream(nil)
+			p.outputSecondary = nil
 		}
+		p.outputOpMu.Unlock()
 		if failed != nil && failed != p.primaryStream {
 			closeStreamAsync(failed)
 		}
 		return fmt.Errorf("failed setting stream for %s: %w", spotId, err)
 	}
 	setPrimaryDone = true
+	prevOutput := p.outputStream
+	p.outputStream = p.primaryStream
+	p.outputStreamGen = p.player.StreamGen()
+	streamGen := p.outputStreamGen
+	if promotedSecondary && p.outputSecondary == p.primaryStream {
+		p.outputSecondary = nil
+	}
+	p.outputOpMu.Unlock()
+	if prevOutput != oldStream && prevOutput != p.primaryStream {
+		closeStreamAsync(prevOutput)
+	}
 	p.installedStream = p.primaryStream
-	p.activeStreamGen = p.player.StreamGen()
+	p.activeStreamGen = streamGen
 	// Any committed load revives the output; a same-track commit keeps the
 	// stop-recovery guard.
 	p.outputRecreateOnPlay = false
@@ -1433,25 +1473,23 @@ func (p *AppPlayer) currentContextOccurrence() (trackOccurrence, bool) {
 	}, true
 }
 
-func (p *AppPlayer) stopOnUnplayableExhaustion(reason string) {
-	p.runtime.Log.Warn(reason)
-	if p.player != nil && (p.primaryStream != nil || p.installedStream != nil) {
-		p.player.Stop()
-		if p.installedStream != nil && p.installedStream != p.primaryStream {
-			closeStreamAsync(p.installedStream)
-		}
-		closeStreamAsync(p.primaryStream)
-		p.primaryStream = nil
-		p.installedStream = nil
+func (p *AppPlayer) stopOnUnplayableExhaustion(reason string, reqTokens ...int) {
+	reqToken := 0
+	if len(reqTokens) != 0 {
+		reqToken = reqTokens[0]
 	}
+	p.runtime.Log.Warn(reason)
+	p.cancelActiveLoad()
+	p.stopPlayerOutput()
 	p.setPlayerTransportState(false, false, false)
-	p.setTerminalError(p.opGen, 0, reason)
+	p.setTerminalError(p.opGen, reqToken, reason)
 	p.emitPlaybackState()
 	errUpdate := p.buildPlaybackStateUpdate(false)
 	if errUpdate == nil {
 		errUpdate = &PlaybackStateUpdate{}
 	}
 	errUpdate.Error = reason
+	errUpdate.ReqToken = reqToken
 	errUpdate.OpGen = p.opGen
 	errUpdate.TerminalError = true
 	p.emitAuthoritativeUpdate(errUpdate)
@@ -1672,17 +1710,7 @@ func (p *AppPlayer) volumeUpdated(_ context.Context) {
 func (p *AppPlayer) stopPlayback(ctx context.Context) error {
 	p.cancelActiveLoad()
 	p.cancelActivePageFetch()
-	p.loadGen++
-	p.latestLoadGen.Store(p.loadGen)
-	if p.player != nil {
-		p.player.Stop()
-	}
-	if p.installedStream != nil && p.installedStream != p.primaryStream {
-		closeStreamAsync(p.installedStream)
-	}
-	closeStreamAsync(p.primaryStream)
-	p.primaryStream = nil
-	p.installedStream = nil
+	p.stopPlayerOutput()
 	p.resetPlaybackCaches(true)
 	p.installTrackList(nil)
 	p.state.reset()

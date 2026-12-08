@@ -3,6 +3,7 @@ package spotify
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -144,5 +145,12 @@ func TestSanitizeHTTPDiagnosticBoundsAndStripsControlChars(t *testing.T) {
 	}
 	if strings.ContainsAny(got, "\r\n\x1b") {
 		t.Fatalf("diagnostic kept control characters: %q", got)
+	}
+}
+
+func TestParseRetryAfterCapsDurationOverflow(t *testing.T) {
+	h := http.Header{"Retry-After": []string{"9223372036854775807"}}
+	if got, want := ParseRetryAfter(h), time.Duration(math.MaxInt64/int64(time.Second))*time.Second; got != want {
+		t.Fatalf("got %s, want %s", got, want)
 	}
 }

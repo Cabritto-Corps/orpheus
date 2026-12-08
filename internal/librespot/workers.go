@@ -18,11 +18,13 @@ import (
 const loadWorkerCount = 2
 
 type loadJob struct {
-	gen       uint64
-	ctx       context.Context
-	cancel    context.CancelFunc
-	dealerReq *dealer.Request
-	run       func(ctx context.Context) loadOpResult
+	gen               uint64
+	ctx               context.Context
+	cancel            context.CancelFunc
+	dealerReq         *dealer.Request
+	staged            *player.Stream
+	promotedSecondary bool
+	run               func(ctx context.Context) loadOpResult
 }
 
 type loadOpResult struct {
@@ -44,7 +46,6 @@ const (
 	pageActionSkipTo
 	pageActionPlayFromTrack
 	pageActionShuffle
-	pageActionAutoplay
 )
 
 type pendingPageAction struct {
@@ -93,11 +94,14 @@ func (p *AppPlayer) asyncEnabled() bool {
 	return p != nil && p.runStarted.Load() && p.loadJobs != nil && p.loadDone != nil
 }
 
-func (p *AppPlayer) beginLoad(dealerReq *dealer.Request) (uint64, context.Context, context.CancelFunc) {
+func (p *AppPlayer) beginLoad(dealerReq *dealer.Request, keepAdvance ...bool) (uint64, context.Context, context.CancelFunc) {
+	keep := len(keepAdvance) > 0 && keepAdvance[0]
 	p.cancelActiveLoad()
-	p.loadGen++
-	gen := p.loadGen
-	p.latestLoadGen.Store(gen)
+	if keep {
+		p.advanceInFlight.Store(true)
+	}
+	gen := p.latestLoadGen.Add(1)
+	p.loadGen = gen
 	if p.activeLoadDealerReq != nil {
 		p.activeLoadDealerReq.Reply(false)
 	}
@@ -121,8 +125,22 @@ func (p *AppPlayer) clearActiveLoadDealerReq(req *dealer.Request) {
 	}
 }
 
+func (p *AppPlayer) releaseStagedLoad(job loadJob) {
+	if job.staged == nil {
+		return
+	}
+	p.outputOpMu.Lock()
+	if job.promotedSecondary && p.outputSecondary == job.staged && p.player != nil {
+		p.player.SetSecondaryStream(nil)
+		p.outputSecondary = nil
+	}
+	p.outputOpMu.Unlock()
+	closeStreamAsync(job.staged)
+}
+
 func (p *AppPlayer) submitLoadJob(job loadJob) {
 	if p.loadJobs == nil {
+		p.releaseStagedLoad(job)
 		if job.cancel != nil {
 			job.cancel()
 		}
@@ -135,6 +153,7 @@ func (p *AppPlayer) submitLoadJob(job loadJob) {
 		default:
 			select {
 			case dropped := <-p.loadJobs:
+				p.releaseStagedLoad(dropped)
 				if dropped.cancel != nil {
 					dropped.cancel()
 				}
@@ -142,6 +161,10 @@ func (p *AppPlayer) submitLoadJob(job loadJob) {
 					dropped.dealerReq.Reply(false)
 				}
 			default:
+				p.releaseStagedLoad(job)
+				if job.cancel != nil {
+					job.cancel()
+				}
 				return
 			}
 		}
@@ -184,6 +207,7 @@ func (p *AppPlayer) runLoadWorker(ctx context.Context) {
 
 func (p *AppPlayer) execLoadJob(runCtx context.Context, job loadJob) loadOpResult {
 	if runCtx.Err() != nil || job.ctx.Err() != nil || job.gen != p.latestLoadGen.Load() {
+		p.releaseStagedLoad(job)
 		return loadOpResult{gen: job.gen, dealerReq: job.dealerReq, err: context.Canceled}
 	}
 	res := job.run(job.ctx)
@@ -195,25 +219,23 @@ func (p *AppPlayer) execLoadJob(runCtx context.Context, job loadJob) loadOpResul
 }
 
 func (p *AppPlayer) handleLoadResult(res loadOpResult) {
-	if res.installed {
-		prevInstalled := p.installedStream
-		p.installedStream = res.stream
-		p.activeStreamGen = res.streamGen
-		if prevInstalled != nil && prevInstalled != res.stream {
-			closeStreamAsync(prevInstalled)
-		}
-	}
 	if res.gen != p.loadGen {
-		if !res.installed && res.stream != nil &&
-			res.stream != p.installedStream &&
-			res.stream != p.primaryStream &&
-			res.stream != p.secondaryStream {
+		if !res.installed && res.stream != nil && res.stream != p.installedStream && res.stream != p.primaryStream && res.stream != p.secondaryStream {
 			closeStreamAsync(res.stream)
 		}
-		if res.dealerReq != nil {
-			res.dealerReq.Reply(false)
-		}
+		replyDealer(res.dealerReq, false)
 		return
+	}
+	if res.installed {
+		p.outputOpMu.Lock()
+		current := p.outputStream == res.stream && p.outputStreamGen == res.streamGen
+		p.outputOpMu.Unlock()
+		if !current || res.streamGen < p.activeStreamGen {
+			replyDealer(res.dealerReq, false)
+			return
+		}
+		p.installedStream = res.stream
+		p.activeStreamGen = res.streamGen
 	}
 	p.clearActiveLoadDealerReq(res.dealerReq)
 	if res.apply != nil {
@@ -242,25 +264,34 @@ func (p *AppPlayer) installStreamOffLoop(
 	p.outputOpMu.Lock()
 	if ctx.Err() != nil || gen != p.latestLoadGen.Load() {
 		p.outputOpMu.Unlock()
-		if stream != nil && !promotedSecondary {
-			closeStreamAsync(stream)
+		if stream != nil {
+			p.releaseStagedLoad(loadJob{staged: stream, promotedSecondary: promotedSecondary})
 		}
 		return nil, 0, false, context.Canceled
 	}
 	err := p.player.SetPrimaryStream(stream.Source, paused, drop)
 	if err == nil {
 		sGen := p.player.StreamGen()
+		prevOutput := p.outputStream
+		p.outputStream, p.outputStreamGen = stream, sGen
+		if promotedSecondary && p.outputSecondary == stream {
+			p.outputSecondary = nil
+		}
 		if trackPosition != 0 || !promotedSecondary {
 			if seekErr := p.player.SeekMs(trackPosition); seekErr != nil && p.runtime != nil && p.runtime.Log != nil {
 				p.runtime.Log.WithError(seekErr).WithField("position_ms", trackPosition).Warn("seek after load failed")
 			}
 		}
 		p.outputOpMu.Unlock()
+		if prevOutput != stream {
+			closeStreamAsync(prevOutput)
+		}
 		return stream, sGen, true, nil
 	}
 
-	if promotedSecondary {
+	if promotedSecondary && p.outputSecondary == stream {
 		p.player.SetSecondaryStream(nil)
+		p.outputSecondary = nil
 	}
 	p.outputOpMu.Unlock()
 	closeStreamAsync(stream)
@@ -287,22 +318,42 @@ func (p *AppPlayer) installStreamOffLoop(
 		return nil, 0, false, fmt.Errorf("failed setting fresh stream for %s: %w", spotId, setErr)
 	}
 	sGen := p.player.StreamGen()
+	prevOutput := p.outputStream
+	p.outputStream, p.outputStreamGen = fresh, sGen
 	if seekErr := p.player.SeekMs(trackPosition); seekErr != nil && p.runtime != nil && p.runtime.Log != nil {
 		p.runtime.Log.WithError(seekErr).WithField("position_ms", trackPosition).Warn("seek after fresh load failed")
 	}
 	p.outputOpMu.Unlock()
+	if prevOutput != fresh {
+		closeStreamAsync(prevOutput)
+	}
 	return fresh, sGen, true, nil
 }
 
 func (p *AppPlayer) installTrackList(tl *tracks.List) {
 	p.listGen++
 	p.cancelActivePageFetch()
-	if p.pendingPageAction != nil && p.pendingPageAction.dealerReq != nil {
-		p.pendingPageAction.dealerReq.Reply(false)
-	}
-	p.pendingPageAction = nil
+	p.clearPendingPageAction(nil)
+	stopTimer(p.queueTopUpTimer)
 	p.pageFetchInFlight = false
 	p.state.tracks = tl
+}
+
+func (p *AppPlayer) clearPendingPageAction(nextReq *dealer.Request) {
+	action := p.pendingPageAction
+	if action == nil {
+		return
+	}
+	if action.kind == pageActionTopUp {
+		p.queueTopUpInFlight = false
+	}
+	if action.kind == pageActionAdvance {
+		p.advanceInFlight.Store(false)
+	}
+	if action.dealerReq != nil && action.dealerReq != nextReq {
+		action.dealerReq.Reply(false)
+	}
+	p.pendingPageAction = nil
 }
 
 func (p *AppPlayer) cancelActivePageFetch() {
@@ -328,11 +379,12 @@ func (p *AppPlayer) requestDetachedPage(action pendingPageAction, timeout time.D
 	}
 	// User head actions supersede background top-ups; keep the latest head op.
 	if p.pendingPageAction == nil || p.pendingPageAction.kind == pageActionTopUp || action.kind != pageActionTopUp {
-		if p.pendingPageAction != nil && p.pendingPageAction.dealerReq != nil && p.pendingPageAction.dealerReq != action.dealerReq {
-			p.pendingPageAction.dealerReq.Reply(false)
-		}
+		p.clearPendingPageAction(action.dealerReq)
 		act := action
 		p.pendingPageAction = &act
+		if action.kind == pageActionAdvance {
+			p.advanceInFlight.Store(true)
+		}
 	}
 	if p.pageFetchInFlight {
 		return false, nil
@@ -383,9 +435,12 @@ func (p *AppPlayer) runPageWorker(ctx context.Context) {
 }
 
 func (p *AppPlayer) handlePageFetchResult(res pageFetchResult) {
+	if res.listGen != p.listGen {
+		return
+	}
 	p.pageFetchInFlight = false
 	p.activePageCancel = nil
-	if res.listGen != p.listGen || p.state == nil || p.state.tracks == nil {
+	if p.state == nil || p.state.tracks == nil {
 		return
 	}
 	action := p.pendingPageAction
@@ -447,8 +502,11 @@ func (p *AppPlayer) resumePendingPageAction(action *pendingPageAction) {
 			return
 		}
 		if action.advState != nil {
-			p.continueAdvanceLoop(action.advState)
+			if p.stepAdvanceCandidateAsync(action.advState) {
+				p.continueAdvanceLoop(action.advState)
+			}
 		} else {
+			p.advanceInFlight.Store(false)
 			p.startAdvanceNextAsync(action.source, action.forceNext, action.drop, action.opGen, action.reqToken, action.dealerReq)
 		}
 	case pageActionSkipTo:
@@ -472,11 +530,6 @@ func (p *AppPlayer) resumePendingPageAction(action *pendingPageAction) {
 			return
 		}
 		p.continueShuffleAsync(action)
-	case pageActionAutoplay:
-		if action.opGen != p.opGen {
-			return
-		}
-		p.startAutoplayResolveAsync(action.drop, action.opGen, action.reqToken)
 	}
 }
 
