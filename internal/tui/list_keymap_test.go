@@ -11,6 +11,7 @@ import (
 
 	"orpheus/internal/config"
 	"orpheus/internal/loader"
+	"orpheus/internal/spotify"
 )
 
 func testListModel() model {
@@ -130,6 +131,48 @@ func TestListKeyMapsRestorePageKeysOnRebind(t *testing.T) {
 	next, _ := sendTop(m, teaDown())
 	if got := next.browse.playlistList.KeyMap.NextPage.Keys(); !slices.Equal(got, []string{"l", "pgdown", "f"}) {
 		t.Errorf("NextPage after rebind = %q, want [l pgdown f]", got)
+	}
+}
+
+func TestPrintableSelectBindingStaysInActiveListFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tab  tab
+	}{
+		{name: "playlists", tab: tabPlaylists},
+		{name: "albums", tab: tabAlbums},
+		{name: "recents", tab: tabRecents},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testListModel()
+			m.ui.activeTab = tc.tab
+			m.ui.width, m.ui.height = 100, 40
+			m.ui.keys.Select = key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "select"))
+			switch tc.tab {
+			case tabPlaylists:
+				m.browse.playlistList.SetItems(filterTestItems())
+			case tabAlbums:
+				m.browse.albumList.SetItems(filterTestItems())
+			case tabRecents:
+				m.browse.recentsList.SetItems([]list.Item{
+					trackItem{item: spotify.QueueItem{Name: "recent track", ID: "recent-1"}},
+				})
+			}
+			m, _ = sendTop(m, pressRune('/'))
+			m, _ = sendTop(m, pressRune('q'))
+			var filter string
+			switch tc.tab {
+			case tabPlaylists:
+				filter = m.browse.playlistList.FilterValue()
+			case tabAlbums:
+				filter = m.browse.albumList.FilterValue()
+			case tabRecents:
+				filter = m.browse.recentsList.FilterValue()
+			}
+			if filter != "q" {
+				t.Fatalf("printable select binding was consumed by the app, filter value is %q", filter)
+			}
+		})
 	}
 }
 

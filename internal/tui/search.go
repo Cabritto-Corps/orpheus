@@ -19,34 +19,36 @@ func (m model) handleSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := m.ui.keys
 	if s.input.Focused() {
 		switch {
-		case keyMatches(msg, k.Tab):
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.Tab):
 			s.input.Blur()
 			m.ui.activeTab = tabPlayer
 			return m, tea.Batch(m.loadVisiblePlaylistCoversCmd(), m.kittyOverlayCmd())
-		case keyMatches(msg, k.CloseModal):
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.CloseModal):
 			s.input.Blur()
 			return m, nil
-		case keyMatches(msg, k.Select):
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.Select):
 			if item, ok := s.list.SelectedItem().(searchResultItem); ok {
 				return m.selectSearchResult(item.result)
 			}
 			return m, nil
-		case msg.Code == tea.KeyUp || keyMatches(msg, k.QueueUp), msg.Code == tea.KeyDown || keyMatches(msg, k.QueueDown):
-			if msg.Code == tea.KeyUp || keyMatches(msg, k.QueueUp) {
-				return m.moveSearchSelection(-1)
-			}
+		case msg.Code == tea.KeyUp || (!isPrintableKeyPress(msg) && keyMatches(msg, k.QueueUp)):
+			return m.moveSearchSelection(-1)
+		case msg.Code == tea.KeyDown || (!isPrintableKeyPress(msg) && keyMatches(msg, k.QueueDown)):
 			return m.moveSearchSelection(1)
-		case msg.Code == tea.KeyPgUp, msg.Code == tea.KeyPgDown:
+		case msg.Code == tea.KeyPgUp:
 			perPage := s.list.Paginator.PerPage
 			if perPage <= 0 {
 				perPage = 10
 			}
-			if msg.Code == tea.KeyPgUp {
-				return m.pageSearchSelection(-perPage)
+			return m.pageSearchSelection(-perPage)
+		case msg.Code == tea.KeyPgDown:
+			perPage := s.list.Paginator.PerPage
+			if perPage <= 0 {
+				perPage = 10
 			}
 			return m.pageSearchSelection(perPage)
 		}
-		oldQuery := s.input.Value()
+		oldQuery := strings.TrimSpace(s.input.Value())
 		var cmd tea.Cmd
 		s.input, cmd = s.input.Update(msg)
 		if query := strings.TrimSpace(s.input.Value()); query != oldQuery {
@@ -125,6 +127,10 @@ func (m model) pageSearchSelection(delta int) (tea.Model, tea.Cmd) {
 
 func (m model) setSearchQuery(query string) (model, tea.Cmd) {
 	s := &m.browse.search
+	query = strings.TrimSpace(query)
+	if query == s.query {
+		return m, nil
+	}
 	s.query = query
 	s.requestID++
 	s.offset = 0

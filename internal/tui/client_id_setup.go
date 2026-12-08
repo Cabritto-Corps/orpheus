@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/x/ansi"
 
 	"orpheus/internal/config"
 )
@@ -16,7 +17,7 @@ const spotifyDashboardURL = "https://developer.spotify.com/dashboard"
 const spotifySetupTutorialURL = "https://github.com/Cabritto-Corps/orpheus/blob/main/tutorial.md"
 
 func (m model) handleClientIDSetupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if msg.Code == tea.KeyEscape {
+	if msg.Code == tea.KeyEscape || (!m.ui.clientIDEditing || !isPrintableKeyPress(msg)) && keyMatches(msg, m.ui.keys.CloseModal) {
 		if m.ui.clientIDComplete {
 			m.ui.clientIDSetupOpen = false
 		} else {
@@ -69,8 +70,8 @@ func (m model) handleClientIDSetupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		path := m.ui.config.EnvPath
 		return m, func() tea.Msg { return clientIDSavedMsg{err: config.SaveSpotifyClientID(path, id)} }
 	case msg.Code == tea.KeyBackspace || msg.Code == tea.KeyDelete:
-		if len(m.ui.clientIDInput) > 0 {
-			m.ui.clientIDInput = m.ui.clientIDInput[:len(m.ui.clientIDInput)-1]
+		if runes := []rune(m.ui.clientIDInput); len(runes) > 0 {
+			m.ui.clientIDInput = string(runes[:len(runes)-1])
 		}
 		m.ui.clientIDNotice = ""
 	case msg.Text != "":
@@ -96,6 +97,7 @@ func cleanClientIDPaste(text string) string {
 
 func (m model) clientIDSetupModalView() string {
 	w := min(68, m.ui.width-4)
+	compact := m.bodyLayout().compact
 	field := m.ui.clientIDInput
 	if field == "" {
 		if m.ui.clientIDEditing {
@@ -110,34 +112,49 @@ func (m model) clientIDSetupModalView() string {
 	if m.ui.clientIDComplete {
 		field = m.styles.styleDimmed.Render("Saved")
 	}
-	body := lipgloss.JoinVertical(lipgloss.Left,
-		"Create a Spotify app and add this Redirect URI:",
-		m.styles.styleModalHint.Render("http://127.0.0.1:8989/callback"),
-		"Select Web API and Web Playback SDK.",
-		"In User Management, add your Spotify account email as a user.",
-		"",
-		m.styles.modalRow("Open dashboard", "o", false, w),
-		m.styles.modalRow("Open setup guide", "t", false, w),
-		m.styles.modalRow("Copy dashboard link", "c", false, w),
-		lipgloss.NewStyle().Width(max(12, w-modalContentInset)).Border(lipgloss.RoundedBorder()).Padding(0, 1).Render(field),
-		m.styles.modalRow("Save Client ID", "enter", false, w),
-	)
-	if m.ui.clientIDSaving {
-		body = lipgloss.JoinVertical(lipgloss.Left, body, "", "Saving Client ID…")
+	var body string
+	if compact {
+		contentW := max(12, w-modalContentInset)
+		uri := ansi.Hardwrap(m.ui.config.RedirectURI, contentW, false)
+		input := fitCell("Client ID: "+field, contentW)
+		rows := []string{"Redirect URI", uri, input, m.styles.modalRow("Save Client ID", "enter", false, w)}
+		if m.ui.clientIDSaving {
+			rows[3] = fitCell("Saving Client ID…", contentW)
+		}
+		if m.ui.clientIDNotice != "" {
+			rows = append(rows, m.styles.styleModalHint.Render(fitCell(m.ui.clientIDNotice, contentW)))
+		}
+		body = lipgloss.JoinVertical(lipgloss.Left, rows...)
+	} else {
+		body = lipgloss.JoinVertical(lipgloss.Left,
+			"Create a Spotify app and add this Redirect URI:",
+			m.styles.styleModalHint.Render(m.ui.config.RedirectURI),
+			"Select Web API and Web Playback SDK.",
+			"In User Management, add your Spotify account email as a user.",
+			"",
+			m.styles.modalRow("Open dashboard", "o", false, w),
+			m.styles.modalRow("Open setup guide", "t", false, w),
+			m.styles.modalRow("Copy dashboard link", "c", false, w),
+			lipgloss.NewStyle().Width(max(12, w-modalContentInset)).Border(lipgloss.RoundedBorder()).Padding(0, 1).Render(field),
+			m.styles.modalRow("Save Client ID", "enter", false, w),
+		)
 	}
-	if m.ui.clientIDNotice != "" {
-		body = lipgloss.JoinVertical(lipgloss.Left, body, "", m.styles.styleModalHint.Render(m.ui.clientIDNotice))
+	if !compact {
+		if m.ui.clientIDSaving {
+			body = lipgloss.JoinVertical(lipgloss.Left, body, "", "Saving Client ID…")
+		}
+		if m.ui.clientIDNotice != "" {
+			body = lipgloss.JoinVertical(lipgloss.Left, body, "", m.styles.styleModalHint.Render(m.ui.clientIDNotice))
+		}
 	}
 	hint := "o dashboard · t guide · c copy · i edit ID"
 	if m.ui.clientIDEditing {
-		hint = "terminal paste · enter save · esc shortcuts"
+		hint = "terminal paste · enter save · " + modalEditExitHint(m.ui.keys.CloseModal)
 	}
 	if m.ui.clientIDComplete {
-		hint = "esc close · continuing to sign-in"
+		hint = modalCloseHint(m.ui.keys.CloseModal) + " · continuing to sign-in"
 	}
-	innerW := max(12, w-modalContentInset)
-	wrapped := lipgloss.NewStyle().Width(innerW).Render(body)
 	return m.styles.modalFrame(m.ui.width, m.ui.height,
 		m.styles.styleModalTitle.Render("Spotify Web API setup"),
-		m.styles.styleModalHint.Render(hint), body, w, lipgloss.Height(wrapped)+4)
+		m.styles.styleModalHint.Render(hint), body, w, max(6, m.ui.height-2))
 }
