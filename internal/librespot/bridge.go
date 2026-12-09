@@ -26,6 +26,8 @@ const (
 	TUICommandQueueRemove
 	TUICommandQueueReorder
 	TUICommandQueueJump
+	TUICommandQueueAdd
+	TUICommandQueueClear
 	TUICommandPlayTrack
 	TUICommandPlayStation
 	TUICommandPlayTracks

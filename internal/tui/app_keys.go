@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -159,6 +160,12 @@ func (m model) handleRecentsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.playRecentSong(selected.item)
 		}
 	}
+	if !filtering && keyMatches(msg, k.QueueAdd) {
+		if selected, ok := m.browse.recentsList.SelectedItem().(trackItem); ok {
+			return m, m.queueTrack(selected.item)
+		}
+		return m, nil
+	}
 	return m.updateRecentsList(msg)
 }
 
@@ -185,11 +192,38 @@ func (m model) updateRecentsList(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
-func (m model) playRecentSong(track spotify.QueueItem) (tea.Model, tea.Cmd) {
-	uri := track.ID
-	if !strings.HasPrefix(uri, "spotify:") {
-		uri = "spotify:track:" + uri
+func spotifyTrackURI(uriOrID string) string {
+	s := strings.TrimSpace(uriOrID)
+	if s == "" || strings.HasPrefix(s, "spotify:") {
+		return s
 	}
+	return "spotify:track:" + s
+}
+
+func (m *model) queueTrack(track spotify.QueueItem) tea.Cmd {
+	uri := spotifyTrackURI(track.ID)
+	if uri == "" {
+		return nil
+	}
+	var seeds []librespot.PlaybackStateQueueEntry
+	if strings.TrimSpace(track.Name) != "" {
+		seeds = []librespot.PlaybackStateQueueEntry{{
+			ID:         track.ID,
+			Name:       track.Name,
+			Artist:     track.Artist,
+			DurationMS: track.DurationMS,
+			ImageURL:   track.ImageURL,
+		}}
+	}
+	return m.sendTUICommandOrRetry(librespot.TUICommand{
+		Kind: librespot.TUICommandQueueAdd,
+		URI:  uri,
+		Seed: seeds,
+	})
+}
+
+func (m model) playRecentSong(track spotify.QueueItem) (tea.Model, tea.Cmd) {
+	uri := spotifyTrackURI(track.ID)
 	next, cmd := m.playSingleTrack(tabRecents, uri, track.ImageURL, []librespot.PlaybackStateQueueEntry{
 		{ID: track.ID, Name: track.Name, Artist: track.Artist, DurationMS: track.DurationMS, ImageURL: track.ImageURL},
 	})
@@ -370,12 +404,19 @@ func (m model) isFiltering() bool {
 
 // Queue commands address the visible view: position 0 is the first shown entry.
 func (m *model) handleQueueKey(msg tea.KeyPressMsg) tea.Cmd {
+	k := m.ui.keys
 	q := m.visibleQueue()
+	if keyMatches(msg, k.QueueClear) {
+		if !slices.ContainsFunc(q, func(e spotify.QueueItem) bool { return e.Queued }) {
+			m.setPlaybackErr(errors.New("no queued tracks to clear"), false)
+			return nil
+		}
+		return m.sendTUICommandOrRetry(librespot.TUICommand{Kind: librespot.TUICommandQueueClear})
+	}
 	if len(q) == 0 {
 		return nil
 	}
 
-	k := m.ui.keys
 	cursor := min(m.transport.queueCursor, len(q)-1)
 	switch {
 	case keyMatches(msg, k.QueueUp):
@@ -523,6 +564,9 @@ func (m model) handlePlaybackKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if cmd := m.handleQueueKey(msg); cmd != nil {
 		return m, cmd
 	}
+	if keyMatches(msg, k.QueueClear) {
+		return m, nil
+	}
 	if m.shouldBlockTransportInput(msg) {
 		switch {
 		case keyMatches(msg, k.PlayPause):
@@ -636,6 +680,15 @@ func (m model) handleTrackPopupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.ui.trackPopupOpen = false
 		return m, m.kittyOverlayCmd()
 	case keyMatches(msg, k.Quit):
+		return m, nil
+	case keyMatches(msg, k.QueueAdd):
+		if selected, ok := m.ui.trackPopupList.SelectedItem().(trackItem); ok {
+			item := selected.item
+			if selected.hasOccurrence && selected.occurrence >= 0 && selected.occurrence < len(m.ui.trackPopupItems) {
+				item = m.ui.trackPopupItems[selected.occurrence]
+			}
+			return m, m.queueTrack(item)
+		}
 		return m, nil
 	case keyMatches(msg, k.Select):
 		selection, selected, err := m.selectedTrackPopupOccurrence()
