@@ -2007,3 +2007,211 @@ func TestRunQueueEditReplacesStaleSecondaryStream(t *testing.T) {
 		return u.TrackID == u3ID && u.Playing && u.Error == ""
 	})
 }
+
+func TestSecondaryStagingSkipsWhileOutputSecondaryInFlight(t *testing.T) {
+	u1, u2, u3 := makeTrackURI(1), makeTrackURI(2), makeTrackURI(3)
+	pl := newPipeBackedPlayer(t)
+	p, _ := newSkipTestPlayer(t, pl, []string{u1, u2, u3})
+	p.prefetchJobs = make(chan prefetchJob, 8)
+
+	id2, err := golibrespot.SpotifyIdFromUri(u2)
+	if err != nil {
+		t.Fatalf("parse uri %s: %v", u2, err)
+	}
+	id3, err := golibrespot.SpotifyIdFromUri(u3)
+	if err != nil {
+		t.Fatalf("parse uri %s: %v", u3, err)
+	}
+
+	s1, _ := newSkipTestStream(t, u1, 60_000)
+	s2, src2 := newSkipTestStream(t, u2, 60_000)
+	s3Cached, src3Cached := newSkipTestStream(t, u3, 60_000)
+	s3Prefetch, src3Prefetch := newSkipTestStream(t, u3, 60_000)
+	s1.RequestedId = mustID(u1)
+	s2.RequestedId = *id2
+	s3Cached.RequestedId = *id3
+	s3Prefetch.RequestedId = *id3
+
+	p.outputOpMu.Lock()
+	if err := p.player.SetPrimaryStream(s1.Source, false, true); err != nil {
+		p.outputOpMu.Unlock()
+		t.Fatalf("install primary s1: %v", err)
+	}
+	p.outputStream = s1
+	p.outputOpMu.Unlock()
+	p.primaryStream = s1
+
+	if !p.stageSecondaryStream(s2) {
+		t.Fatal("expected initial s2 staging to succeed")
+	}
+
+	// Simulate startTrackLoadAsync promoting s2 to loadWorker: owner clears
+	// secondaryStream while outputSecondary still holds s2 until installStreamOffLoop.
+	if !p.state.tracks.GoNext(context.Background()) {
+		t.Fatal("expected GoNext to u2")
+	}
+	p.syncPlayerTrackState(p.state.tracks, nil)
+	p.secondaryStream = nil
+	p.secondaryStreamStagedAt = time.Time{}
+
+	origStagedAt := time.Now().Add(-5 * time.Minute)
+	if !p.putTransitionCachedStreamAt(*id3, s3Cached, origStagedAt) {
+		t.Fatal("expected s3Cached to enter transitionCache")
+	}
+
+	// prefetchNext must not displace in-flight outputSecondary s2.
+	p.prefetchNext(context.Background())
+	if src2.isClosed() {
+		t.Fatal("prefetchNext closed in-flight promoted outputSecondary stream")
+	}
+	if p.secondaryStream != nil || !p.hasPendingOutputSecondary() {
+		t.Fatalf("expected outputSecondary to remain pending without staging s3: secondary=%v pending=%v", p.secondaryStream, p.hasPendingOutputSecondary())
+	}
+	if !p.hasTransitionCachedStream(*id3) || src3Cached.isClosed() {
+		t.Fatal("expected s3Cached to remain open in transitionCache while outputSecondary is pending")
+	}
+
+	// Drop cached entry so handlePrefetchResult attempts direct secondary staging.
+	taken := p.takeTransitionCachedStream(*id3)
+	if taken != s3Cached {
+		t.Fatal("expected to take s3Cached")
+	}
+	_ = s3Cached.Close()
+
+	// handlePrefetchResult must also leave in-flight outputSecondary intact and cache s3Prefetch.
+	p.handlePrefetchResult(prefetchResult{
+		gen:     p.prefetchGen.Load(),
+		nextURI: u3,
+		target:  *id3,
+		stream:  s3Prefetch,
+	})
+	if src2.isClosed() {
+		t.Fatal("handlePrefetchResult closed in-flight promoted outputSecondary stream")
+	}
+	if p.secondaryStream != nil || !p.hasPendingOutputSecondary() {
+		t.Fatalf("expected handlePrefetchResult to defer secondary staging: secondary=%v pending=%v", p.secondaryStream, p.hasPendingOutputSecondary())
+	}
+	if !p.hasTransitionCachedStream(*id3) || src3Prefetch.isClosed() {
+		t.Fatal("expected handlePrefetchResult to cache s3Prefetch when outputSecondary is busy")
+	}
+
+	// Once loadWorker promotes s2 to primary and clears outputSecondary, prefetchNext promotes s3Prefetch.
+	p.outputOpMu.Lock()
+	if err := p.player.SetPrimaryStream(s2.Source, false, true); err != nil {
+		p.outputOpMu.Unlock()
+		t.Fatalf("promote s2 to primary: %v", err)
+	}
+	p.outputStream = s2
+	p.outputSecondary = nil
+	p.outputOpMu.Unlock()
+	p.primaryStream = s2
+	if src2.isClosed() {
+		t.Fatal("promoted primary s2 must remain open")
+	}
+
+	p.prefetchNext(context.Background())
+	if p.secondaryStream != s3Prefetch || !p.hasPendingOutputSecondary() || p.hasTransitionCachedStream(*id3) || src3Prefetch.isClosed() {
+		t.Fatalf("expected s3Prefetch to promote once outputSecondary cleared: secondary=%v cached=%v closed=%v",
+			p.secondaryStream, p.hasTransitionCachedStream(*id3), src3Prefetch.isClosed())
+	}
+}
+
+func TestRunSkipThenQueueAddKeepsPromotedSecondaryOpen(t *testing.T) {
+	u0, u1, u2, u3, q1 := makeTrackURI(10), makeTrackURI(11), makeTrackURI(12), makeTrackURI(13), makeTrackURI(95)
+	h := newRunHarness(t, []string{u0, u1, u2, u3})
+	seedActiveControllablePrimary(t, h, h.player.state.tracks, u0, 60_000, 0)
+
+	h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+		s, _ := newControllableTestStream(t, id.Uri(), 60_000)
+		return s, nil
+	}
+	h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+	h.start(t)
+
+	id2 := mustID(u2)
+	id3 := mustID(u3)
+	idQ1 := mustID(q1)
+
+	// Skip onto u1 so u2 stages as outputSecondary and u3 warms in transitionCache.
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandSkipNext}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == golibrespot.NormalizeSpotifyId(u1) && u.Playing && u.Error == ""
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	var stagedU2 *player.Stream
+	for {
+		h.player.outputOpMu.Lock()
+		sec := h.player.outputSecondary
+		h.player.outputOpMu.Unlock()
+		if sec != nil && sec.Is(id2) && h.player.hasTransitionCachedStream(id3) {
+			stagedU2 = sec
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for u2 secondary + u3 cached (sec=%v u3Cached=%v)", sec, h.player.hasTransitionCachedStream(id3))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	srcU2 := stagedU2.Source.(*controllableAudioSource)
+
+	// Back-to-back SkipNext + QueueAdd races prefetch promotion against loadWorker's
+	// installation of promoted secondary stream u2.
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandSkipNext}
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandQueueAdd, URI: q1, ReqToken: 1}
+
+	// Wait until loadWorker finishes installing promoted u2 as active outputStream.
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		h.player.outputOpMu.Lock()
+		activeOut := h.player.outputStream
+		h.player.outputOpMu.Unlock()
+		if activeOut == stagedU2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for promoted u2 to become active outputStream (got %v)", activeOut)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	srcU2.mu.Lock()
+	u2Closed := srcU2.closed
+	srcU2.mu.Unlock()
+	if u2Closed {
+		t.Fatal("promoted primary stream u2 was closed before or during installation")
+	}
+
+	// After u2 finishes installing, queued q1 must stage cleanly as secondary without closing u2.
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		h.player.outputOpMu.Lock()
+		sec := h.player.outputSecondary
+		h.player.outputOpMu.Unlock()
+		if sec != nil && sec.Is(idQ1) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for q1 to stage after u2 promotion (sec=%v)", sec)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	srcU2.mu.Lock()
+	u2Closed = srcU2.closed
+	srcU2.mu.Unlock()
+	if u2Closed {
+		t.Fatal("promoted primary stream u2 was closed after q1 staged as secondary")
+	}
+
+	// Natural EOF on live promoted u2 must advance cleanly onto q1.
+	u2ID := golibrespot.NormalizeSpotifyId(u2)
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandSeek, Position: 59_980}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == u2ID && u.ProgressMS >= 59_000 && u.Error == ""
+	})
+	srcU2.triggerEOF()
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == golibrespot.NormalizeSpotifyId(q1) && u.Playing && u.Error == ""
+	})
+}

@@ -63,15 +63,37 @@ func (p *AppPlayer) prefetchCandidateIDs() []golibrespot.SpotifyId {
 	return candidates
 }
 
-func (p *AppPlayer) stageSecondaryStream(stream *player.Stream) {
-	p.secondaryStream = stream
-	p.secondaryStreamStagedAt = time.Now()
+func (p *AppPlayer) hasPendingOutputSecondary() bool {
 	p.outputOpMu.Lock()
+	pending := p.outputSecondary != nil
+	p.outputOpMu.Unlock()
+	return pending
+}
+
+func (p *AppPlayer) stageSecondaryStream(stream *player.Stream) bool {
+	return p.stageSecondaryStreamAt(stream, time.Now())
+}
+
+func (p *AppPlayer) stageSecondaryStreamAt(stream *player.Stream, stagedAt time.Time) bool {
+	if stream == nil {
+		return false
+	}
+	if stagedAt.IsZero() {
+		stagedAt = time.Now()
+	}
+	p.outputOpMu.Lock()
+	if p.outputSecondary != nil {
+		p.outputOpMu.Unlock()
+		return false
+	}
 	if p.player != nil {
 		p.player.SetSecondaryStream(stream.Source)
 		p.outputSecondary = stream
 	}
 	p.outputOpMu.Unlock()
+	p.secondaryStream = stream
+	p.secondaryStreamStagedAt = stagedAt
+	return true
 }
 
 func (p *AppPlayer) clearSecondaryStream() {
@@ -242,9 +264,13 @@ func (p *AppPlayer) prefetchNext(_ context.Context) {
 		if p.isDeadTrack(id.Uri()) {
 			continue
 		}
-		if i == 0 && !repeatTrack && p.secondaryStream == nil && id.Uri() == nextURI {
-			if cached := p.takeFreshTransitionCachedStream(id); cached != nil {
-				p.stageSecondaryStream(cached)
+		if i == 0 && !repeatTrack && p.secondaryStream == nil && id.Uri() == nextURI && !p.hasPendingOutputSecondary() {
+			if cached, stagedAt, ok := p.takeFreshTransitionCachedStreamWithStagedAt(id); ok {
+				if !p.stageSecondaryStreamAt(cached, stagedAt) {
+					if !p.putTransitionCachedStreamAt(id, cached, stagedAt) {
+						closeStreamAsync(cached)
+					}
+				}
 				continue
 			}
 		}
@@ -405,13 +431,16 @@ func (p *AppPlayer) handlePrefetchResult(res prefetchResult) {
 		// The advance path clears the secondary slot but keeps the transition cache,
 		// so a repeat-one loop stays gapless.
 		p.runtime.Log.WithField("uri", res.target.Uri()).Trace("repeat-track mode: keeping prefetched stream in transition cache")
-		p.putTransitionCachedStream(res.target, res.stream)
+		if !p.putTransitionCachedStream(res.target, res.stream) {
+			closeStreamAsync(res.stream)
+		}
 		return
 	}
-	if res.nextURI == res.target.Uri() && p.secondaryStream == nil {
-		p.stageSecondaryStream(res.stream)
-	} else {
-		p.putTransitionCachedStream(res.target, res.stream)
+	if res.nextURI == res.target.Uri() && p.secondaryStream == nil && p.stageSecondaryStreamAt(res.stream, time.Now()) {
+		return
+	}
+	if !p.putTransitionCachedStream(res.target, res.stream) {
+		closeStreamAsync(res.stream)
 	}
 }
 
