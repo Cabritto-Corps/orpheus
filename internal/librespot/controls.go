@@ -63,6 +63,17 @@ func (p *AppPlayer) prefetchCandidateIDs() []golibrespot.SpotifyId {
 	return candidates
 }
 
+func (p *AppPlayer) stageSecondaryStream(stream *player.Stream) {
+	p.secondaryStream = stream
+	p.secondaryStreamStagedAt = time.Now()
+	p.outputOpMu.Lock()
+	if p.player != nil {
+		p.player.SetSecondaryStream(stream.Source)
+		p.outputSecondary = stream
+	}
+	p.outputOpMu.Unlock()
+}
+
 func (p *AppPlayer) clearSecondaryStream() {
 	stream := p.secondaryStream
 	p.outputOpMu.Lock()
@@ -231,6 +242,12 @@ func (p *AppPlayer) prefetchNext(_ context.Context) {
 		if p.isDeadTrack(id.Uri()) {
 			continue
 		}
+		if i == 0 && !repeatTrack && p.secondaryStream == nil && id.Uri() == nextURI {
+			if cached := p.takeFreshTransitionCachedStream(id); cached != nil {
+				p.stageSecondaryStream(cached)
+				continue
+			}
+		}
 		if p.hasTransitionCachedStream(id) {
 			continue
 		}
@@ -392,12 +409,7 @@ func (p *AppPlayer) handlePrefetchResult(res prefetchResult) {
 		return
 	}
 	if res.nextURI == res.target.Uri() && p.secondaryStream == nil {
-		p.secondaryStream = res.stream
-		p.secondaryStreamStagedAt = time.Now()
-		p.outputOpMu.Lock()
-		p.player.SetSecondaryStream(res.stream.Source)
-		p.outputSecondary = res.stream
-		p.outputOpMu.Unlock()
+		p.stageSecondaryStream(res.stream)
 	} else {
 		p.putTransitionCachedStream(res.target, res.stream)
 	}
@@ -1183,6 +1195,9 @@ func (p *AppPlayer) addToQueue(_ context.Context, track *connectpb.ContextTrack)
 }
 
 func (p *AppPlayer) queueAdd(cmd TUICommand) error {
+	if p == nil {
+		return errors.New("cannot add to queue without a context")
+	}
 	uri := strings.TrimSpace(cmd.URI)
 	if uri == "" {
 		p.emitCommandFailure(p.nextOpGen(), cmd.ReqToken, "empty track URI", false)
@@ -1197,7 +1212,7 @@ func (p *AppPlayer) queueAdd(cmd TUICommand) error {
 	if !strings.HasPrefix(uri, "spotify:") {
 		uri = "spotify:track:" + uri
 	}
-	if p == nil || p.state == nil || p.state.tracks == nil {
+	if p.state == nil || p.state.tracks == nil {
 		p.emitCommandFailure(p.nextOpGen(), cmd.ReqToken, "Start playback to queue a track", false)
 		return errors.New("cannot add to queue without a context")
 	}
@@ -1209,7 +1224,10 @@ func (p *AppPlayer) queueAdd(cmd TUICommand) error {
 }
 
 func (p *AppPlayer) queueClear(cmd TUICommand) error {
-	if p == nil || p.state == nil || p.state.tracks == nil {
+	if p == nil {
+		return errors.New("no queue loaded")
+	}
+	if p.state == nil || p.state.tracks == nil {
 		p.emitCommandFailure(p.nextOpGen(), cmd.ReqToken, "no queue loaded", false)
 		return errors.New("no queue loaded")
 	}
@@ -1273,9 +1291,29 @@ func (p *AppPlayer) queueJump(ctx context.Context, index int) error {
 	return nil
 }
 
+func (p *AppPlayer) invalidateStaleSecondaryStream() {
+	if p == nil {
+		return
+	}
+	var next *connectpb.ContextTrack
+	if p.state != nil && p.state.tracks != nil {
+		next = p.state.tracks.PeekNextLoaded()
+	}
+	if p.secondaryStream != nil {
+		if next != nil {
+			if id, err := golibrespot.SpotifyIdFromUri(strings.TrimSpace(next.Uri)); err == nil && p.secondaryStream.Is(*id) {
+				return
+			}
+		}
+		p.clearSecondaryStream()
+	}
+	p.bumpPrefetchGeneration()
+}
+
 func (p *AppPlayer) afterQueueEdit() {
 	p.syncPlayerTrackState(p.state.tracks, nil)
 	p.updateState()
+	p.invalidateStaleSecondaryStream()
 	p.schedulePrefetchNext()
 	p.emitPlaybackState()
 }
@@ -1288,6 +1326,7 @@ func (p *AppPlayer) setQueue(_ context.Context, prev []*connectpb.ContextTrack, 
 	p.state.tracks.SetQueue(prev, next)
 	p.syncPlayerTrackState(p.state.tracks, next)
 	p.updateState()
+	p.invalidateStaleSecondaryStream()
 	p.schedulePrefetchNext()
 	p.emitPlaybackState()
 }

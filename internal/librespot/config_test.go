@@ -1,10 +1,40 @@
 package librespot
 
 import (
+	"fmt"
+	"runtime"
+	"strings"
 	"testing"
+
+	golibrespot "github.com/elxgy/go-librespot"
 
 	"orpheus/internal/config"
 )
+
+type warnCaptureLogger struct {
+	noopLogger
+	warnings *[]string
+}
+
+func (l warnCaptureLogger) Warn(args ...any) {
+	*l.warnings = append(*l.warnings, fmt.Sprint(args...))
+}
+
+func (l warnCaptureLogger) Warnf(format string, args ...any) {
+	*l.warnings = append(*l.warnings, fmt.Sprintf(format, args...))
+}
+
+func (l warnCaptureLogger) WithField(key string, value any) golibrespot.Logger {
+	*l.warnings = append(*l.warnings, fmt.Sprintf("%s=%v", key, value))
+	return l
+}
+
+func osSupportedBackends() (supported []string, foreign string) {
+	if runtime.GOOS == "darwin" {
+		return []string{"audio-toolbox", "pulseaudio"}, "alsa"
+	}
+	return []string{"pulseaudio", "alsa"}, "audio-toolbox"
+}
 
 func TestDefaultConfigAudioDefaults(t *testing.T) {
 	cfg := DefaultConfig()
@@ -32,31 +62,51 @@ func TestDefaultConfigAudioDefaults(t *testing.T) {
 }
 
 func TestNewPlayerOptionsPropagatesAudioSettings(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Bitrate = 320
-	cfg.AudioBackend = "pipe"
-	cfg.AudioDevice = "hw:2,0"
-	cfg.DisableAutoplay = true
-	cfg.NormalisationEnabled = false
-	cfg.NormalisationUseAlbumGain = true
-	cfg.NormalisationPregain = -5.5
-	cfg.CrossfadeSeconds = 4
+	supported, foreign := osSupportedBackends()
+	for _, backend := range supported {
+		cfg := DefaultConfig()
+		cfg.Bitrate = 320
+		cfg.AudioBackend = " " + strings.ToUpper(backend) + " "
+		cfg.AudioDevice = "hw:2,0"
+		cfg.DisableAutoplay = true
+		cfg.NormalisationEnabled = false
+		cfg.NormalisationUseAlbumGain = true
+		cfg.NormalisationPregain = -5.5
+		cfg.CrossfadeSeconds = 4
 
-	volCh := make(chan float32, 1)
-	opts := newPlayerOptions(&Runtime{Cfg: cfg}, nil, nil, volCh)
-	if opts.NormalisationEnabled != cfg.NormalisationEnabled {
-		t.Fatalf("NormalisationEnabled = %v, want %v", opts.NormalisationEnabled, cfg.NormalisationEnabled)
+		var warnings []string
+		volCh := make(chan float32, 1)
+		opts := newPlayerOptions(&Runtime{Log: warnCaptureLogger{warnings: &warnings}, Cfg: cfg}, nil, nil, volCh)
+		if opts.NormalisationEnabled != cfg.NormalisationEnabled {
+			t.Fatalf("NormalisationEnabled = %v, want %v", opts.NormalisationEnabled, cfg.NormalisationEnabled)
+		}
+		if opts.NormalisationUseAlbumGain != cfg.NormalisationUseAlbumGain {
+			t.Fatalf("NormalisationUseAlbumGain = %v, want %v", opts.NormalisationUseAlbumGain, cfg.NormalisationUseAlbumGain)
+		}
+		if opts.NormalisationPregain != float32(-5.5) {
+			t.Fatalf("NormalisationPregain = %v, want -5.5", opts.NormalisationPregain)
+		}
+		if opts.AudioBackend != backend {
+			t.Fatalf("AudioBackend = %q, want %q", opts.AudioBackend, backend)
+		}
+		if opts.AudioDevice != "hw:2,0" {
+			t.Fatalf("AudioDevice = %q, want hw:2,0", opts.AudioDevice)
+		}
+		if len(warnings) != 0 {
+			t.Fatalf("unexpected warning for supported backend %q: %v", backend, warnings)
+		}
 	}
-	if opts.NormalisationUseAlbumGain != cfg.NormalisationUseAlbumGain {
-		t.Fatalf("NormalisationUseAlbumGain = %v, want %v", opts.NormalisationUseAlbumGain, cfg.NormalisationUseAlbumGain)
-	}
-	if opts.NormalisationPregain != float32(-5.5) {
-		t.Fatalf("NormalisationPregain = %v, want -5.5", opts.NormalisationPregain)
-	}
-	if opts.AudioBackend != "pipe" {
-		t.Fatalf("AudioBackend = %q, want pipe", opts.AudioBackend)
-	}
-	if opts.AudioDevice != "hw:2,0" {
-		t.Fatalf("AudioDevice = %q, want hw:2,0", opts.AudioDevice)
+
+	for _, unsupported := range []string{"pipe", foreign} {
+		cfg := DefaultConfig()
+		cfg.AudioBackend = unsupported
+		var warnings []string
+		opts := newPlayerOptions(&Runtime{Log: warnCaptureLogger{warnings: &warnings}, Cfg: cfg}, nil, nil, make(chan float32, 1))
+		if opts.AudioBackend != config.DefaultAudioBackend() {
+			t.Fatalf("AudioBackend = %q, want fallback %q for %q", opts.AudioBackend, config.DefaultAudioBackend(), unsupported)
+		}
+		if len(warnings) == 0 {
+			t.Fatalf("expected warning when falling back from unsupported backend %q", unsupported)
+		}
 	}
 }

@@ -198,3 +198,36 @@ func TestQueueJumpCommandPromotesTarget(t *testing.T) {
 		t.Fatalf("promoted entry must leave the up-next view, got %v", ids)
 	}
 }
+
+func TestQueueAddAndClearNilReceiverDoNotPanic(t *testing.T) {
+	var p *AppPlayer
+	for _, uri := range []string{"", "spotify:album:1111111111111111111111", "spotify:track:1111111111111111111111"} {
+		if err := p.queueAdd(TUICommand{URI: uri}); err == nil {
+			t.Fatalf("nil queueAdd(%q) expected error", uri)
+		}
+	}
+	if err := p.queueClear(TUICommand{}); err == nil {
+		t.Fatal("nil queueClear expected error")
+	}
+}
+
+func TestSetQueueClearsStaleSecondaryStream(t *testing.T) {
+	u1, u2, q1 := makeTrackURI(1), makeTrackURI(2), makeTrackURI(91)
+	p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), []string{u1, u2})
+	staleU2, staleSrc := newSkipTestStream(t, u2, 60_000)
+	p.stageSecondaryStream(staleU2)
+
+	p.setQueue(context.Background(), nil, []*connectpb.ContextTrack{{
+		Uri:      q1,
+		Uid:      "q1",
+		Metadata: map[string]string{"is_queued": "true"},
+	}})
+
+	p.outputOpMu.Lock()
+	sec := p.outputSecondary
+	p.outputOpMu.Unlock()
+	if p.secondaryStream != nil || sec != nil {
+		t.Fatalf("setQueue left stale secondaryStream/outputSecondary installed (%v / %v)", p.secondaryStream != nil, sec != nil)
+	}
+	waitClosed(t, staleSrc)
+}

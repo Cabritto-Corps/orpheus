@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	golibrespotcache "github.com/elxgy/go-librespot/cache"
@@ -83,6 +84,14 @@ func newPlayerOptions(runtime *Runtime, sess *session.Session, audioCache *golib
 	if runtime != nil && runtime.Cfg != nil {
 		cfg = runtime.Cfg
 	}
+	backend, ok := config.NormalizeAudioBackend(cfg.AudioBackend)
+	if !ok {
+		fallback := config.DefaultAudioBackend()
+		if runtime != nil && runtime.Log != nil && strings.TrimSpace(cfg.AudioBackend) != "" {
+			runtime.Log.WithField("backend", cfg.AudioBackend).WithField("default", fallback).Warn("unsupported audio backend, using default")
+		}
+		backend = fallback
+	}
 	opts := &player.Options{
 		FlacEnabled:               cfg.FlacEnabled,
 		Cache:                     audioCache,
@@ -91,7 +100,7 @@ func newPlayerOptions(runtime *Runtime, sess *session.Session, audioCache *golib
 		NormalisationUseAlbumGain: cfg.NormalisationUseAlbumGain,
 		NormalisationPregain:      float32(cfg.NormalisationPregain),
 		CountryCode:               new(string),
-		AudioBackend:              cfg.AudioBackend,
+		AudioBackend:              backend,
 		AudioDevice:               cfg.AudioDevice,
 		MixerDevice:               cfg.MixerDevice,
 		MixerControlName:          cfg.MixerControlName,
