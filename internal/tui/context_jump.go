@@ -15,10 +15,7 @@ import (
 var orderedTabs = []tab{tabPlaylists, tabAlbums, tabRecents, tabSearch, tabPlayer}
 
 func nextTab(current tab, delta int) tab {
-	idx := slices.Index(orderedTabs, current)
-	if idx < 0 {
-		idx = 0
-	}
+	idx := max(slices.Index(orderedTabs, current), 0)
 	return orderedTabs[(idx+delta+len(orderedTabs))%len(orderedTabs)]
 }
 
@@ -139,8 +136,7 @@ func (m model) jumpFromTrackPopup() (tea.Model, tea.Cmd) {
 		item = m.ui.trackPopupItems[selected.occurrence]
 	}
 	popupURI := strings.TrimSpace(m.ui.trackPopupURI)
-	if strings.HasPrefix(popupURI, "spotify:album:") {
-		albumID := strings.TrimPrefix(popupURI, "spotify:album:")
+	if albumID, ok := strings.CutPrefix(popupURI, "spotify:album:"); ok {
 		if item.AlbumID == "" || strings.TrimSpace(item.AlbumID) == albumID {
 			if artistID := strings.TrimSpace(item.ArtistID); artistID != "" {
 				return m.openArtistModal(artistID, firstNonEmpty(item.Artist, artistID), item.ImageURL)

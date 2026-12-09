@@ -194,11 +194,9 @@ func TestPersistingTokenSourceOrdersWritesNewerWins(t *testing.T) {
 	}, nil, "initial")
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		_, _ = nts.Token()
-	}()
+	})
 	<-t1Entered
 
 	// While older refresh is saving, newer refresh arrives and queues behind saveMu.
