@@ -146,9 +146,7 @@ func (s *Service) fetchAlbumImages(ctx context.Context, ids []string) (map[strin
 			Images []PlaylistImage `json:"images"`
 		} `json:"albums"`
 	}
-	if err := DecodeWebAPIJSON(resp, http.StatusOK, &payload, func(status int, body string) error {
-		return &httpStatusError{status: status, err: fmt.Errorf("album details: %s", body)}
-	}); err != nil {
+	if err := DecodeWebAPIResponse(resp, "album details", &payload); err != nil {
 		return nil, err
 	}
 	for _, album := range payload.Albums {
@@ -303,9 +301,7 @@ func (s *Service) ListSavedTracksPage(ctx context.Context, offset, limit int) (*
 		} `json:"items"`
 		Next *string `json:"next"`
 	}
-	if err := DecodeWebAPIJSON(resp, http.StatusOK, &page, func(status int, body string) error {
-		return &httpStatusError{status: status, err: fmt.Errorf("saved tracks: %s", body)}
-	}); err != nil {
+	if err := DecodeWebAPIResponse(resp, "saved tracks", &page); err != nil {
 		return nil, err
 	}
 	out := &PlaylistItemsPage{Offset: offset, Limit: limit}
@@ -370,9 +366,7 @@ func (s *Service) ListRecentlyPlayedTracks(ctx context.Context, limit int) ([]Qu
 			} `json:"track"`
 		} `json:"items"`
 	}
-	if err := DecodeWebAPIJSON(resp, http.StatusOK, &page, func(status int, body string) error {
-		return &httpStatusError{status: status, err: fmt.Errorf("recently played tracks: %s", body)}
-	}); err != nil {
+	if err := DecodeWebAPIResponse(resp, "recently played tracks", &page); err != nil {
 		return nil, err
 	}
 	tracks := make([]QueueItem, 0, len(page.Items))
@@ -419,9 +413,7 @@ func (s *Service) ResolveContextImageURL(ctx context.Context, kind, id string) (
 		}
 		defer func() { _ = resp.Body.Close() }()
 		var images []PlaylistImage
-		if err := DecodeWebAPIJSON(resp, http.StatusOK, &images, func(status int, body string) error {
-			return &httpStatusError{status: status, err: fmt.Errorf("playlist images: %s", body)}
-		}); err != nil {
+		if err := DecodeWebAPIResponse(resp, "playlist images", &images); err != nil {
 			return "", err
 		}
 		return pickDisplayImageURL(images), nil
@@ -506,9 +498,7 @@ func (s *Service) fetchPlaylistItemsViaItemsEndpoint(ctx context.Context, playli
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var page playlistItemsResponse
-	if err := DecodeWebAPIJSON(resp, http.StatusOK, &page, func(status int, body string) error {
-		return &httpStatusError{status: status, err: fmt.Errorf("playlist items: %s", body)}
-	}); err != nil {
+	if err := DecodeWebAPIResponse(resp, "playlist items", &page); err != nil {
 		return nil, err
 	}
 	return &page, nil
@@ -544,9 +534,7 @@ func (s *Service) fetchPlaylistsViaHTTP(ctx context.Context, offset, limit int) 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var page playlistPageResponse
-	if err := DecodeWebAPIJSON(resp, http.StatusOK, &page, func(status int, body string) error {
-		return &httpStatusError{status: status, err: fmt.Errorf("playlists: %s", body)}
-	}); err != nil {
+	if err := DecodeWebAPIResponse(resp, "playlists", &page); err != nil {
 		return nil, err
 	}
 	return &page, nil
@@ -676,9 +664,7 @@ func (s *Service) ListArtistAlbumsPage(ctx context.Context, artistID string, off
 		} `json:"items"`
 		Next *string `json:"next"`
 	}
-	if err := DecodeWebAPIJSON(resp, http.StatusOK, &raw, func(status int, body string) error {
-		return &httpStatusError{status: status, err: fmt.Errorf("artist albums: %s", body)}
-	}); err != nil {
+	if err := DecodeWebAPIResponse(resp, "artist albums", &raw); err != nil {
 		return nil, err
 	}
 	out := &PlaylistPage{Offset: offset, Limit: limit}

@@ -128,9 +128,6 @@ func TestUnexpectedStopWhilePausedSurfacesError(t *testing.T) {
 	if !p.outputRecreateOnPlay {
 		t.Fatal("paused stop must arm output recreation for the next play")
 	}
-	if first := drainPlaybackUpdate(t, ch); first.Error != "" {
-		t.Fatalf("state push must precede the error push, got error %q", first.Error)
-	}
 	if second := drainPlaybackUpdate(t, ch); second.Error == "" {
 		t.Fatal("paused stop must surface a user-facing error")
 	}
@@ -174,9 +171,6 @@ func TestUnexpectedStopGiveUpSurfacesError(t *testing.T) {
 		t.Fatal("give-up must arm output recreation for the next play")
 	}
 
-	if first := drainPlaybackUpdate(t, ch); first.Error != "" {
-		t.Fatalf("state push must precede the error push, got error %q", first.Error)
-	}
 	if second := drainPlaybackUpdate(t, ch); second.Error == "" {
 		t.Fatal("give-up must surface a user-facing error")
 	}
@@ -232,9 +226,6 @@ func TestAdvanceAfterOutputFailurePushOrder(t *testing.T) {
 
 	p.advanceAfterOutputFailure()
 
-	if first := drainPlaybackUpdate(t, ch); first.Error != "" {
-		t.Fatalf("state push must precede the error push, got error %q", first.Error)
-	}
 	second := drainPlaybackUpdate(t, ch)
 	if second.Error == "" {
 		t.Fatal("advance failure must surface a user-facing error")

@@ -191,6 +191,12 @@ func TestIsStoredCredentialRejection(t *testing.T) {
 	if isStoredCredentialRejection(errors.New("connection refused")) {
 		t.Fatal("network errors should not trigger credential deletion")
 	}
+	if isStoredCredentialRejection(context.DeadlineExceeded) {
+		t.Fatal("timeouts must not trigger credential deletion")
+	}
+	if isStoredCredentialRejection(errors.New("dealer message channel closed")) {
+		t.Fatal("dealer loss must not trigger credential deletion")
+	}
 }
 
 func TestRequiresSpotifyReauthOnlyForRejectedRefreshTokens(t *testing.T) {

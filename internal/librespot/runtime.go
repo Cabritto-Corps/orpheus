@@ -20,16 +20,22 @@ type Runtime struct {
 }
 
 func (r *Runtime) EmitPlaybackState(update *PlaybackStateUpdate) {
-	if r.PlaybackStateCh == nil || update == nil {
-		return
+	_ = r.TryEmitPlaybackState(update)
+}
+
+func (r *Runtime) TryEmitPlaybackState(update *PlaybackStateUpdate) bool {
+	if r == nil || r.PlaybackStateCh == nil || update == nil {
+		return true
 	}
 	select {
 	case r.PlaybackStateCh <- update:
+		return true
 	default:
 		n := r.droppedPlayback.Add(1)
 		if (n == 1 || n%100 == 0) && r.Log != nil {
 			r.Log.Debugf("dropped playback state updates=%d", n)
 		}
+		return false
 	}
 }
 

@@ -656,8 +656,10 @@ func (m model) handleTrackPopupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 type trackPopupSelection struct {
-	index int
-	id    string
+	index         int
+	id            string
+	uid           string
+	hasOccurrence bool
 }
 
 type trackPopupOccurrenceError struct{}
@@ -676,11 +678,19 @@ func (m model) selectedTrackPopupOccurrence() (trackPopupSelection, bool, error)
 			m.ui.trackPopupItems[selected.occurrence].ID != selected.item.ID {
 			return trackPopupSelection{}, true, trackPopupOccurrenceError{}
 		}
-		return trackPopupSelection{index: selected.occurrence, id: selected.item.ID}, true, nil
+		item := m.ui.trackPopupItems[selected.occurrence]
+		if selected.item.UID != "" && item.UID != "" && item.UID != selected.item.UID {
+			return trackPopupSelection{}, true, trackPopupOccurrenceError{}
+		}
+		uid := item.UID
+		if uid == "" {
+			uid = selected.item.UID
+		}
+		return trackPopupSelection{index: selected.occurrence, id: selected.item.ID, uid: uid, hasOccurrence: true}, true, nil
 	}
 	for i, item := range m.ui.trackPopupItems {
 		if item.ID == selected.item.ID {
-			return trackPopupSelection{index: i, id: selected.item.ID}, true, nil
+			return trackPopupSelection{index: i, id: selected.item.ID, uid: item.UID, hasOccurrence: false}, true, nil
 		}
 	}
 	return trackPopupSelection{}, true, trackPopupOccurrenceError{}
@@ -700,10 +710,14 @@ func (m model) playFromTrack(selection trackPopupSelection) (tea.Model, tea.Cmd)
 			seeds = append(seeds, librespot.PlaybackStateQueueEntry{ID: item.ID, Name: item.Name, Artist: item.Artist, DurationMS: item.DurationMS, ImageURL: item.ImageURL})
 		}
 		cmd := librespot.TUICommand{
-			Kind:    librespot.TUICommandPlayContextFromTrack,
-			URI:     m.ui.trackPopupURI,
-			TrackID: trackID,
-			Seed:    seeds,
+			Kind:               librespot.TUICommandPlayContextFromTrack,
+			URI:                m.ui.trackPopupURI,
+			TrackID:            trackID,
+			HasTrackOccurrence: selection.hasOccurrence,
+			TrackOccurrence:    selection.index,
+			TrackUID:           selection.uid,
+			ReqToken:           m.ui.trackPopupReqToken,
+			Seed:               seeds,
 		}
 		return m, m.sendTUICommandOrRetry(cmd)
 	}

@@ -83,6 +83,11 @@ type playbackStateMsg struct {
 	queueHasMore     bool
 	queueIncluded    bool
 	queueMetaPending bool
+	opGen            uint64
+	reqToken         int
+	emittedAt        time.Time
+	err              error
+	terminalErr      bool
 }
 
 type connectionLostMsg struct {
@@ -103,13 +108,33 @@ func StartPlaybackStateListener(playbackStateCh <-chan *librespot.PlaybackStateU
 				if u == nil {
 					continue
 				}
-				if u.Error != "" {
+				if u.Error != "" && u.StateGen == 0 && u.OpGen == 0 && u.DeviceID == "" && u.TrackID == "" && !u.QueueIncluded {
 					send(connectionLostMsg{err: errors.New(u.Error)})
 					continue
 				}
-				seq++
+				if u.StateGen > seq {
+					seq = u.StateGen
+				} else {
+					seq++
+				}
 				status, queue, queueHasMore, queueIncluded := PlaybackStateFromLibrespot(u)
-				send(playbackStateMsg{seq: seq, status: status, queue: queue, queueHasMore: queueHasMore, queueIncluded: queueIncluded, queueMetaPending: u.QueueMetaPending})
+				var errVal error
+				if u.Error != "" {
+					errVal = errors.New(u.Error)
+				}
+				send(playbackStateMsg{
+					seq:              seq,
+					status:           status,
+					queue:            queue,
+					queueHasMore:     queueHasMore,
+					queueIncluded:    queueIncluded,
+					queueMetaPending: u.QueueMetaPending,
+					opGen:            u.OpGen,
+					reqToken:         u.ReqToken,
+					emittedAt:        u.EmittedAt,
+					err:              errVal,
+					terminalErr:      u.TerminalError,
+				})
 			case <-ctx.Done():
 				return
 			}
@@ -124,7 +149,7 @@ func StartContextTracksListener(ch <-chan librespot.ContextTracksResult, send fu
 			case res := <-ch:
 				items := make([]spotify.QueueItem, 0, len(res.Entries))
 				for _, e := range res.Entries {
-					items = append(items, spotify.QueueItem{ID: e.ID, Name: e.Name, Artist: e.Artist, DurationMS: e.DurationMS, ImageURL: e.ImageURL, Queued: e.Queued})
+					items = append(items, spotify.QueueItem{ID: e.ID, UID: e.UID, Name: e.Name, Artist: e.Artist, DurationMS: e.DurationMS, ImageURL: e.ImageURL, Queued: e.Queued})
 				}
 				send(trackPopupItemsMsg{token: res.ReqToken, items: items})
 			case <-ctx.Done():
@@ -154,13 +179,17 @@ func PlaybackStateFromLibrespot(u *librespot.PlaybackStateUpdate) (*spotify.Play
 		RepeatContext: u.RepeatContext,
 		RepeatTrack:   u.RepeatTrack,
 		ContextURI:    u.ContextURI,
+		OpGen:         u.OpGen,
+		ReqToken:      u.ReqToken,
+		EmittedAt:     u.EmittedAt,
+		TerminalError: u.TerminalError,
 	}
 	if !u.QueueIncluded {
 		return status, nil, false, false
 	}
 	queue := make([]spotify.QueueItem, 0, len(u.Queue))
 	for _, e := range u.Queue {
-		queue = append(queue, spotify.QueueItem{ID: e.ID, Name: e.Name, Artist: e.Artist, DurationMS: e.DurationMS, ImageURL: e.ImageURL, Queued: e.Queued})
+		queue = append(queue, spotify.QueueItem{ID: e.ID, UID: e.UID, Name: e.Name, Artist: e.Artist, DurationMS: e.DurationMS, ImageURL: e.ImageURL, Queued: e.Queued})
 	}
 	return status, queue, u.QueueHasMore, true
 }
