@@ -279,8 +279,8 @@ func (p *AppPlayer) emitAuthoritativeUpdate(u *PlaybackStateUpdate) bool {
 	return false
 }
 
-// emitCommandFailure publishes the latest valid authoritative snapshot followed by
-// a correlated error snapshot, retaining terminal failures across channel drops.
+// emitCommandFailure publishes a correlated error snapshot, retaining terminal
+// failures across channel drops.
 func (p *AppPlayer) emitCommandFailure(opGen uint64, reqToken int, msg string, terminal bool) {
 	if terminal {
 		p.setTerminalError(opGen, reqToken, msg)
@@ -288,6 +288,10 @@ func (p *AppPlayer) emitCommandFailure(opGen uint64, reqToken int, msg string, t
 	errUpdate := p.buildPlaybackStateUpdate(false)
 	if errUpdate == nil {
 		errUpdate = &PlaybackStateUpdate{}
+		if p.runtime != nil {
+			errUpdate.DeviceName = p.runtime.Cfg.DeviceName
+			errUpdate.DeviceID = p.runtime.DeviceId
+		}
 	}
 	errUpdate.Error = msg
 	errUpdate.OpGen = opGen

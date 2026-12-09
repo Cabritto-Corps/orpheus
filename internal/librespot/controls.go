@@ -456,9 +456,7 @@ func (p *AppPlayer) runAdvanceNextTransition(source string, forceNext, dropTrans
 			if p.endGuardFailures >= endGuardMaxFailures {
 				p.runtime.Log.WithError(err).WithField("source", source).
 					Errorf("giving up end-of-track advance after %d failures", p.endGuardFailures)
-				msg := "playback stuck: failed to advance to the next track"
-				p.setTerminalError(p.opGen, 0, msg)
-				p.emitAuthoritativeUpdate(&PlaybackStateUpdate{Error: msg, OpGen: p.opGen, TerminalError: true})
+				p.emitCommandFailure(p.opGen, 0, "playback stuck: failed to advance to the next track", true)
 				return false, nil
 			}
 		}
@@ -748,7 +746,7 @@ func (p *AppPlayer) reloadAfterOutputFailure(uri string) {
 		p.advanceAfterOutputFailure()
 		return
 	}
-	p.runtime.EmitPlaybackState(&PlaybackStateUpdate{Error: "output error — playback recovered"})
+	p.emitCommandFailure(p.opGen, 0, "output error — playback recovered", false)
 }
 
 func (p *AppPlayer) advanceAfterOutputFailure() {
@@ -1210,7 +1208,7 @@ func (p *AppPlayer) queueReorder(from, to int) error {
 
 // Surface stale-index edits as playback errors; Run only logs.
 func (p *AppPlayer) emitQueueEditError(msg string) {
-	p.runtime.EmitPlaybackState(&PlaybackStateUpdate{Error: msg})
+	p.emitCommandFailure(p.opGen, 0, msg, false)
 }
 
 func (p *AppPlayer) queueJump(ctx context.Context, index int) error {
@@ -1292,8 +1290,7 @@ func (p *AppPlayer) retryPlaybackAfterOutputFailure() error {
 	defer retryCancel()
 	if err := p.loadCurrentTrack(retryCtx, false, true); err != nil {
 		p.runtime.Log.WithError(err).Error("manual play retry failed")
-		p.emitPlaybackStateLight()
-		p.runtime.EmitPlaybackState(&PlaybackStateUpdate{Error: "could not restart playback — press next to continue"})
+		p.emitCommandFailure(p.opGen, 0, "could not restart playback — press next to continue", true)
 		return fmt.Errorf("failed restarting playback after output failure: %w", err)
 	}
 	return nil
@@ -1716,6 +1713,9 @@ func (p *AppPlayer) advanceToNextCandidate(ctx context.Context) (string, bool) {
 }
 
 func (p *AppPlayer) apiVolume() uint32 {
+	if p == nil || p.state == nil || p.state.device == nil || p.runtime == nil {
+		return 0
+	}
 	return uint32(math.Round(float64(p.state.device.Volume*p.runtime.Cfg.VolumeSteps) / player.MaxStateVolume))
 }
 
