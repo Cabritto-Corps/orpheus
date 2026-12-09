@@ -258,21 +258,47 @@ func TestViewFrameContractColorProfiles(t *testing.T) {
 }
 
 func TestTabBarCompactAbbreviationsAndActiveMarker(t *testing.T) {
-	want := map[tab]string{
-		tabPlaylists: ">List",
-		tabAlbums:    ">Alb",
-		tabRecents:   ">Recent",
-		tabSearch:    ">Find",
-		tabPlayer:    ">Play",
+	labels := map[tab]string{
+		tabPlaylists: "List",
+		tabAlbums:    "Alb",
+		tabRecents:   "Recent",
+		tabSearch:    "Find",
+		tabPlayer:    "Play",
 	}
 	for _, tb := range []tab{tabPlaylists, tabAlbums, tabRecents, tabSearch, tabPlayer} {
 		m := guardModel(t, frameVariant{width: 40, height: 12, tab: tb})
-		bar := ansi.Strip(m.tabBarView())
-		if !strings.Contains(bar, want[tb]) {
-			t.Errorf("active tab %s missing compact marker %q: %q", tabName(tb), want[tb], bar)
-		}
-		if w := lipgloss.Width(bar); w > 40 {
+		bar := m.tabBarView()
+		plain := ansi.Strip(bar)
+		if w := lipgloss.Width(plain); w > 40 {
 			t.Errorf("active tab %s: compact bar width %d exceeds 40", tabName(tb), w)
+		}
+		if strings.Contains(plain, ">") {
+			t.Errorf("active tab %s: compact bar still renders an arrow marker: %q", tabName(tb), plain)
+		}
+		active := m.styles.styleTabActive.Render(" " + labels[tb] + " ")
+		if !strings.Contains(bar, active) {
+			t.Errorf("active tab %s: compact bar missing highlighted label %q: %q", tabName(tb), labels[tb], plain)
+		}
+	}
+}
+
+func TestTabBarFitsWidthBudgetAcrossBreakpoints(t *testing.T) {
+	for _, size := range [][2]int{{40, 12}, {40, 17}, {44, 17}, {54, 17}, {80, 24}} {
+		wantH := 2
+		if size[1] <= 16 {
+			wantH = 1
+		}
+		for _, tb := range []tab{tabRecents, tabPlaylists, tabAlbums, tabSearch, tabPlayer} {
+			m := guardModel(t, frameVariant{width: size[0], height: size[1], tab: tb})
+			bar := m.tabBarView()
+			if got := lipgloss.Height(bar); got != wantH {
+				t.Fatalf("%dx%d/%s: tab bar height %d, want %d", size[0], size[1], tabName(tb), got, wantH)
+			}
+			for i, line := range strings.Split(bar, "\n") {
+				if w := lipgloss.Width(line); w > size[0] {
+					t.Errorf("%dx%d/%s: tab bar line %d is %d cells (max %d): %q", size[0], size[1], tabName(tb), i+1, w, size[0], ansi.Strip(line))
+				}
+			}
 		}
 	}
 }

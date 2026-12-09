@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	headerH       = 2
+	headerH       = 3
 	tabBarH       = 2
 	playerBarH    = 2
 	playerBarGap  = 2

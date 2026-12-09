@@ -111,8 +111,15 @@ func TestHeaderOwnsTrackMetadataAndCompactBarKeepsOnlyIconAndTime(t *testing.T) 
 		Playing: true, ProgressMS: 60_000, DurationMS: 180_000,
 	}
 	header := ansi.Strip(m.headerView())
-	if strings.Count(header, "\n") != 1 || strings.Contains(header, "─") {
-		t.Fatalf("regular header should have two rows and no divider: %q", header)
+	lines := strings.Split(header, "\n")
+	if len(lines) != 3 {
+		t.Fatalf("regular header should have three rows (title, subtitle, divider): %q", header)
+	}
+	if strings.Contains(lines[0]+lines[1], "─") {
+		t.Fatalf("metadata rows must not carry the divider: %q", header)
+	}
+	if got, want := lipgloss.Width(lines[2]), 80; got != want || strings.Trim(lines[2], "─") != "" {
+		t.Fatalf("regular header divider row is %d cells %q, want %d dashes", got, lines[2], want)
 	}
 	for _, text := range []string{"Track title", "Artist name", "Album name", "Playing"} {
 		if !strings.Contains(header, text) {
@@ -124,6 +131,10 @@ func TestHeaderOwnsTrackMetadataAndCompactBarKeepsOnlyIconAndTime(t *testing.T) 
 	}
 
 	m.ui.width, m.ui.height = 40, 12
+	compactHeader := ansi.Strip(m.headerView())
+	if strings.Contains(compactHeader, "\n") || strings.Contains(compactHeader, "─") {
+		t.Fatalf("compact header should stay one row without a divider: %q", compactHeader)
+	}
 	bar := ansi.Strip(m.playerBarView())
 	if strings.Contains(bar, "playing") || !strings.Contains(bar, "▶") || !strings.Contains(bar, "1:00/3:00") {
 		t.Fatalf("compact player bar should keep only the glyph and time: %q", bar)
