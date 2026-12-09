@@ -112,6 +112,7 @@ func (c *playlistCatalog) ListSavedAlbumsPage(ctx context.Context, offset, limit
 				URI         string `json:"uri"`
 				TotalTracks int    `json:"total_tracks"`
 				Artists     []struct {
+					ID   string `json:"id"`
 					Name string `json:"name"`
 				} `json:"artists"`
 				Images []struct {
@@ -144,7 +145,11 @@ func (c *playlistCatalog) ListSavedAlbumsPage(ctx context.Context, offset, limit
 			imageURL = album.Images[0].URL
 		}
 		artists := make([]string, 0, len(album.Artists))
+		firstArtistID := ""
 		for _, a := range album.Artists {
+			if firstArtistID == "" && strings.TrimSpace(a.ID) != "" {
+				firstArtistID = strings.TrimSpace(a.ID)
+			}
 			if name := strings.TrimSpace(a.Name); name != "" {
 				artists = append(artists, name)
 			}
@@ -159,6 +164,7 @@ func (c *playlistCatalog) ListSavedAlbumsPage(ctx context.Context, offset, limit
 			URI:        album.URI,
 			Kind:       spotify.ContextKindAlbum,
 			Owner:      owner,
+			OwnerID:    firstArtistID,
 			TrackCount: album.TotalTracks,
 			ImageURL:   imageURL,
 		})
@@ -244,19 +250,7 @@ func (c *playlistCatalog) ListRecentlyPlayedTracks(ctx context.Context, limit in
 	defer func() { _ = resp.Body.Close() }()
 	var raw struct {
 		Items []struct {
-			Track struct {
-				ID         string `json:"id"`
-				Name       string `json:"name"`
-				DurationMS int    `json:"duration_ms"`
-				Artists    []struct {
-					Name string `json:"name"`
-				} `json:"artists"`
-				Album struct {
-					Images []struct {
-						URL string `json:"url"`
-					} `json:"images"`
-				} `json:"album"`
-			} `json:"track"`
+			Track spotify.PlaylistItemWire `json:"track"`
 		} `json:"items"`
 	}
 	if err := spotify.DecodeWebAPIResponse(resp, "webapi recently played tracks", &raw); err != nil {
@@ -268,22 +262,35 @@ func (c *playlistCatalog) ListRecentlyPlayedTracks(ctx context.Context, limit in
 		if track.ID == "" {
 			continue
 		}
-		artists := make([]string, 0, len(track.Artists))
-		for _, artist := range track.Artists {
-			if name := strings.TrimSpace(artist.Name); name != "" {
-				artists = append(artists, name)
-			}
-		}
-		imageURL := ""
-		if len(track.Album.Images) > 0 {
-			imageURL = track.Album.Images[0].URL
-		}
-		tracks = append(tracks, spotify.QueueItem{
-			ID: track.ID, Name: track.Name, Artist: strings.Join(artists, ", "),
-			DurationMS: track.DurationMS, ImageURL: imageURL,
-		})
+		tracks = append(tracks, spotify.QueueItemFromWire(&track))
 	}
 	return tracks, nil
+}
+
+func (c *playlistCatalog) GetTrackContext(ctx context.Context, trackID string) (*spotify.ContextTargetInfo, error) {
+	trackID = strings.TrimSpace(trackID)
+	if trackID == "" {
+		return nil, fmt.Errorf("track ID must not be empty")
+	}
+	resp, err := c.doWith429Retry(ctx, "GET", "v1/tracks/"+url.PathEscape(trackID), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("webapi track context: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return spotify.DecodeTrackContextResponse(resp)
+}
+
+func (c *playlistCatalog) GetAlbumContext(ctx context.Context, albumID string) (*spotify.ContextTargetInfo, error) {
+	albumID = strings.TrimSpace(albumID)
+	if albumID == "" {
+		return nil, fmt.Errorf("album ID must not be empty")
+	}
+	resp, err := c.doWith429Retry(ctx, "GET", "v1/albums/"+url.PathEscape(albumID), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("webapi album context: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return spotify.DecodeAlbumContextResponse(resp)
 }
 
 func (c *playlistCatalog) ResolveContextImageURL(ctx context.Context, kind, id string) (string, error) {
@@ -372,19 +379,8 @@ func (c *playlistCatalog) ListPlaylistItemsPage(ctx context.Context, playlistID 
 		if entry == nil || entry.ID == "" {
 			continue
 		}
-		artists := make([]string, 0, len(entry.Artists))
-		for _, artist := range entry.Artists {
-			if name := strings.TrimSpace(artist.Name); name != "" {
-				artists = append(artists, name)
-			}
-		}
-		imageURL := ""
-		if len(entry.Album.Images) > 0 {
-			imageURL = entry.Album.Images[0].URL
-		}
-		qi := spotify.QueueItem{ID: entry.ID, Name: entry.Name, Artist: strings.Join(artists, ", "), DurationMS: entry.DurationMS, ImageURL: imageURL}
 		out.ItemIDs = append(out.ItemIDs, entry.ID)
-		out.ItemInfos = append(out.ItemInfos, qi)
+		out.ItemInfos = append(out.ItemInfos, spotify.QueueItemFromWire(entry))
 	}
 	out.NextOffset = offset + len(raw.Items)
 	out.HasMore = raw.Next != nil && *raw.Next != ""
@@ -552,9 +548,11 @@ func (c *playlistCatalog) SearchPage(ctx context.Context, query string, offset, 
 				URI        string `json:"uri"`
 				DurationMS int    `json:"duration_ms"`
 				Artists    []struct {
+					ID   string `json:"id"`
 					Name string `json:"name"`
 				} `json:"artists"`
 				Album struct {
+					ID     string `json:"id"`
 					Name   string `json:"name"`
 					Images []struct {
 						URL string `json:"url"`
@@ -570,6 +568,7 @@ func (c *playlistCatalog) SearchPage(ctx context.Context, query string, offset, 
 				URI         string `json:"uri"`
 				TotalTracks int    `json:"total_tracks"`
 				Artists     []struct {
+					ID   string `json:"id"`
 					Name string `json:"name"`
 				} `json:"artists"`
 				Images []struct {
@@ -600,7 +599,11 @@ func (c *playlistCatalog) SearchPage(ctx context.Context, query string, offset, 
 			continue
 		}
 		artists := make([]string, 0, len(track.Artists))
+		firstArtistID := ""
 		for _, artist := range track.Artists {
+			if firstArtistID == "" && strings.TrimSpace(artist.ID) != "" {
+				firstArtistID = strings.TrimSpace(artist.ID)
+			}
 			if name := strings.TrimSpace(artist.Name); name != "" {
 				artists = append(artists, name)
 			}
@@ -612,7 +615,8 @@ func (c *playlistCatalog) SearchPage(ctx context.Context, query string, offset, 
 		out.Items = append(out.Items, spotify.SearchResultItem{
 			ID: track.ID, Name: track.Name, URI: track.URI,
 			Kind: "track", Owner: strings.Join(artists, ", "),
-			AlbumName: track.Album.Name, ImageURL: imageURL, DurationMS: track.DurationMS,
+			AlbumName: track.Album.Name, AlbumID: strings.TrimSpace(track.Album.ID), ArtistID: firstArtistID,
+			ImageURL: imageURL, DurationMS: track.DurationMS,
 		})
 	}
 	for _, album := range raw.Albums.Items {
@@ -620,7 +624,11 @@ func (c *playlistCatalog) SearchPage(ctx context.Context, query string, offset, 
 			continue
 		}
 		artists := make([]string, 0, len(album.Artists))
+		firstArtistID := ""
 		for _, artist := range album.Artists {
+			if firstArtistID == "" && strings.TrimSpace(artist.ID) != "" {
+				firstArtistID = strings.TrimSpace(artist.ID)
+			}
 			if name := strings.TrimSpace(artist.Name); name != "" {
 				artists = append(artists, name)
 			}
@@ -632,6 +640,7 @@ func (c *playlistCatalog) SearchPage(ctx context.Context, query string, offset, 
 		out.Items = append(out.Items, spotify.SearchResultItem{
 			ID: album.ID, Name: album.Name, URI: album.URI,
 			Kind: "album", Owner: strings.Join(artists, ", "),
+			AlbumID: album.ID, ArtistID: firstArtistID,
 			ImageURL: imageURL, TrackCount: album.TotalTracks,
 		})
 	}
@@ -645,7 +654,7 @@ func (c *playlistCatalog) SearchPage(ctx context.Context, query string, offset, 
 		}
 		out.Items = append(out.Items, spotify.SearchResultItem{
 			ID: artist.ID, Name: artist.Name, URI: artist.URI,
-			Kind: "artist", ImageURL: imageURL, Genres: artist.Genres,
+			Kind: "artist", ArtistID: artist.ID, ImageURL: imageURL, Genres: artist.Genres,
 		})
 	}
 	out.HasMore = (raw.Tracks.Next != nil && *raw.Tracks.Next != "") ||

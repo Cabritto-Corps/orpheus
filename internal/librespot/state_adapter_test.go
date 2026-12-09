@@ -251,3 +251,29 @@ func TestQueueEntriesShowLoadingWhileResolving(t *testing.T) {
 		t.Fatalf("settled rows must show unknown: %#v", entries)
 	}
 }
+
+func TestNewApiResponseStatusTrackPopulatesAlbumAndArtistIDs(t *testing.T) {
+	albumGID := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	artistGID := []byte{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}
+	p := &AppPlayer{runtime: &Runtime{Cfg: DefaultConfig()}}
+	track := p.newApiResponseStatusTrack(golibrespot.NewMediaFromTrack(&metadatapb.Track{
+		Gid:    []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+		Name:   new("Track"),
+		Album:  &metadatapb.Album{Gid: albumGID, Name: new("Album")},
+		Artist: []*metadatapb.Artist{{Gid: artistGID, Name: new("Artist")}},
+	}), 0)
+	if track.AlbumID != golibrespot.GidToBase62(albumGID) {
+		t.Fatalf("AlbumID = %q, want %q", track.AlbumID, golibrespot.GidToBase62(albumGID))
+	}
+	if track.ArtistID != golibrespot.GidToBase62(artistGID) {
+		t.Fatalf("ArtistID = %q, want %q", track.ArtistID, golibrespot.GidToBase62(artistGID))
+	}
+
+	ep := p.newApiResponseStatusTrack(golibrespot.NewMediaFromEpisode(&metadatapb.Episode{
+		Gid:  []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+		Name: new("Ep"),
+	}), 0)
+	if ep.AlbumID != "" || ep.ArtistID != "" {
+		t.Fatalf("episode must keep empty album/artist IDs, got %+v", ep)
+	}
+}

@@ -19,6 +19,8 @@ type fakeCatalog struct {
 	albumItems    func(id string, offset, limit int) (*spotify.PlaylistItemsPage, error)
 	artistAlbums  func(id string, offset, limit int) (*spotify.PlaylistPage, error)
 	recent        func(limit int) ([]spotify.QueueItem, error)
+	trackContext  func(id string) (*spotify.ContextTargetInfo, error)
+	albumContext  func(id string) (*spotify.ContextTargetInfo, error)
 }
 
 func (f fakeCatalog) ListUserPlaylistsPage(_ context.Context, offset, limit int) (*spotify.PlaylistPage, error) {
@@ -94,6 +96,20 @@ func (f fakeCatalog) ListArtistAlbumsPage(_ context.Context, id string, offset, 
 
 func (f fakeCatalog) ResolveContextImageURL(_ context.Context, _ string, _ string) (string, error) {
 	return "", nil
+}
+
+func (f fakeCatalog) GetTrackContext(_ context.Context, id string) (*spotify.ContextTargetInfo, error) {
+	if f.trackContext != nil {
+		return f.trackContext(id)
+	}
+	return nil, nil
+}
+
+func (f fakeCatalog) GetAlbumContext(_ context.Context, id string) (*spotify.ContextTargetInfo, error) {
+	if f.albumContext != nil {
+		return f.albumContext(id)
+	}
+	return nil, nil
 }
 
 func (f fakeCatalog) SearchPage(_ context.Context, _ string, offset, limit int) (*spotify.SearchPage, error) {

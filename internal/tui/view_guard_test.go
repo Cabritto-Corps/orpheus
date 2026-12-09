@@ -308,7 +308,7 @@ func TestSplitBreakpointAndCoverBudgetSharedByEveryTab(t *testing.T) {
 }
 
 func TestViewFrameContractModals(t *testing.T) {
-	sizes := [][2]int{{39, 20}, {40, 12}, {41, 20}, {50, 16}, {80, 24}, {120, 40}}
+	sizes := [][2]int{{39, 20}, {40, 12}, {41, 20}, {50, 16}, {64, 17}, {80, 24}, {120, 40}}
 	for _, size := range sizes {
 		for _, modal := range []string{"settings", "settings-warning", "settings-theme", "settings-theme-options", "settings-keys", "settings-capture", "help", "popup", "artist-choice", "client-id", "auth-login"} {
 			variant := frameVariant{name: modal, width: size[0], height: size[1], tab: tabPlayer, playing: true, hasQueue: true, modal: modal}

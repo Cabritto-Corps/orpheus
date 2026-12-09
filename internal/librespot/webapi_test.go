@@ -131,3 +131,41 @@ func TestFallbackWebAPIReturnsTypedHTTPStatusAndRetryAfter(t *testing.T) {
 		}
 	})
 }
+
+func TestFallbackWebAPIGetTrackAndAlbumContextAndIDs(t *testing.T) {
+	c := &playlistCatalog{
+		doFunc: func(_ context.Context, _, path string, _ url.Values, _ []byte) (*http.Response, error) {
+			switch path {
+			case "v1/tracks/t1":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"id":"t1","name":"Song","artists":[{"id":"ar1","name":"Artist"}],"album":{"id":"al1","name":"Record","images":[{"url":"img"}]}}`)),
+				}, nil
+			case "v1/albums/al1":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"id":"al1","name":"Record","artists":[{"id":"ar1","name":"Artist"}],"images":[{"url":"alb-img"}]}`)),
+				}, nil
+			case "v1/me/player/recently-played":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"items":[{"track":{"id":"t2","name":"Recent","duration_ms":1000,"artists":[{"id":"ar2","name":"A2"}],"album":{"id":"al2","name":"RecAlb"}}}]}`)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			}
+		},
+	}
+	ti, err := c.GetTrackContext(context.Background(), "t1")
+	if err != nil || ti.AlbumID != "al1" || ti.ArtistID != "ar1" || ti.AlbumName != "Record" || ti.ArtistName != "Artist" {
+		t.Fatalf("GetTrackContext = (%+v, %v)", ti, err)
+	}
+	ai, err := c.GetAlbumContext(context.Background(), "al1")
+	if err != nil || ai.AlbumID != "al1" || ai.ArtistID != "ar1" || ai.ImageURL != "alb-img" {
+		t.Fatalf("GetAlbumContext = (%+v, %v)", ai, err)
+	}
+	rec, err := c.ListRecentlyPlayedTracks(context.Background(), 10)
+	if err != nil || len(rec) != 1 || rec[0].AlbumID != "al2" || rec[0].ArtistID != "ar2" {
+		t.Fatalf("ListRecentlyPlayedTracks = (%+v, %v)", rec, err)
+	}
+}
