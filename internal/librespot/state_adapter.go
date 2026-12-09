@@ -15,7 +15,7 @@ func (p *AppPlayer) BuildPlaybackStateUpdate() *PlaybackStateUpdate {
 }
 
 func (p *AppPlayer) buildPlaybackStateUpdate(includeQueue bool) *PlaybackStateUpdate {
-	if p.state == nil || p.state.player == nil {
+	if p == nil || p.runtime == nil || p.state == nil || p.state.player == nil {
 		return nil
 	}
 	pos := golibrespot.TrackPosition(p.state.player, 0)

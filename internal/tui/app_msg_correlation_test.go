@@ -203,3 +203,205 @@ func TestLatePreTransitionSnapshotCannotClearNewerTransition(t *testing.T) {
 		t.Fatal("fresh post-transition track change should clear pending transition")
 	}
 }
+
+func TestQueueEditErrorListenerAndTUIUpdateNonTerminal(t *testing.T) {
+	ch := make(chan *librespot.PlaybackStateUpdate, 8)
+	msgs := make(chan tea.Msg, 8)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	StartPlaybackStateListener(ch, func(msg tea.Msg) { msgs <- msg }, ctx)
+
+	recvMsg := func() tea.Msg {
+		t.Helper()
+		select {
+		case msg := <-msgs:
+			return msg
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for listener message")
+			return nil
+		}
+	}
+
+	m := NewLoaderModel()
+	m.ui.activeTab = tabPlayer
+	m.ui.width = 80
+	m.ui.height = 24
+	m.transport.status = &spotify.PlaybackStatus{
+		TrackID:    "track-1",
+		TrackName:  "Current Song",
+		ArtistName: "Artist",
+		Playing:    true,
+		ProgressMS: 4000,
+		DurationMS: 200000,
+		Volume:     75,
+		OpGen:      5,
+	}
+	m.beginTransportTransition()
+	now := time.Now()
+	m.transport.transition.startedAt = now.Add(-50 * time.Millisecond)
+
+	// Correlated non-terminal queue-edit failure (as emitted by emitQueueEditError / queueJumpAsync).
+	ch <- &librespot.PlaybackStateUpdate{
+		StateGen:   10,
+		OpGen:      6,
+		ReqToken:   42,
+		EmittedAt:  now,
+		DeviceID:   "dev-1",
+		TrackID:    "track-1",
+		Playing:    true,
+		ProgressMS: 4000,
+		DurationMS: 200000,
+		Volume:     75,
+		Error:      "queue changed — retry the edit",
+	}
+
+	msg := recvMsg()
+	if _, isConnLost := msg.(connectionLostMsg); isConnLost {
+		t.Fatalf("stale queue-edit error must not be classified as connectionLostMsg: %+v", msg)
+	}
+	if _, ok := msg.(playbackStateMsg); !ok {
+		t.Fatalf("expected playbackStateMsg, got %T", msg)
+	}
+
+	next, _ := m.Update(msg)
+	m = next.(model)
+	if m.transport.playbackErr == nil || m.transport.playbackErr.Error() != "queue changed — retry the edit" {
+		t.Fatalf("expected queue-edit error on strip, got %v", m.transport.playbackErr)
+	}
+	if m.transport.playbackErrTerminal || (m.transport.status != nil && m.transport.status.TerminalError) {
+		t.Fatalf("stale queue-edit error must remain non-terminal: playbackErrTerminal=%t status=%+v",
+			m.transport.playbackErrTerminal, m.transport.status)
+	}
+	if m.transport.transition.Pending() {
+		t.Fatal("stale QueueJump error must clear pending transport transition")
+	}
+	if m.transport.status == nil || m.transport.status.TrackID != "track-1" || m.transport.status.TrackName != "Current Song" || !m.transport.status.Playing || m.transport.status.Volume != 75 {
+		t.Fatalf("stale queue-edit error must preserve live status, got %+v", m.transport.status)
+	}
+
+	// Next valid advancing same-track update clears the non-terminal queue-edit error cleanly.
+	ch <- &librespot.PlaybackStateUpdate{
+		StateGen:   11,
+		OpGen:      6,
+		EmittedAt:  now.Add(2 * time.Second),
+		DeviceID:   "dev-1",
+		TrackID:    "track-1",
+		Playing:    true,
+		ProgressMS: 6000,
+		DurationMS: 200000,
+		Volume:     75,
+	}
+	next, _ = m.Update(recvMsg())
+	m = next.(model)
+	if m.transport.playbackErr != nil || m.transport.playbackErrTerminal || m.hasActiveErrorStrip() {
+		t.Fatalf("next valid update must clear non-terminal queue-edit error: err=%v terminal=%t",
+			m.transport.playbackErr, m.transport.playbackErrTerminal)
+	}
+
+	// Bare zero-field connection-loss updates still classify as terminal connectionLostMsg.
+	ch <- &librespot.PlaybackStateUpdate{Error: "connection lost: eof"}
+	connMsg := recvMsg()
+	if _, ok := connMsg.(connectionLostMsg); !ok {
+		t.Fatalf("expected bare connection-loss update to emit connectionLostMsg, got %T", connMsg)
+	}
+	next, _ = m.Update(connMsg)
+	m = next.(model)
+	if !m.transport.playbackErrTerminal || m.transport.playbackErr == nil {
+		t.Fatalf("connectionLostMsg must set terminal error, got err=%v terminal=%t",
+			m.transport.playbackErr, m.transport.playbackErrTerminal)
+	}
+}
+
+func TestOutputRecoveryAndAdvanceNextListenerPreservesStatus(t *testing.T) {
+	ch := make(chan *librespot.PlaybackStateUpdate, 8)
+	msgs := make(chan tea.Msg, 8)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	StartPlaybackStateListener(ch, func(msg tea.Msg) { msgs <- msg }, ctx)
+
+	recvMsg := func() tea.Msg {
+		t.Helper()
+		select {
+		case msg := <-msgs:
+			return msg
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for listener message")
+			return nil
+		}
+	}
+
+	m := NewLoaderModel()
+	m.ui.activeTab = tabPlayer
+	m.ui.width = 80
+	m.ui.height = 24
+	m.transport.status = &spotify.PlaybackStatus{
+		TrackID:    "track-1",
+		TrackName:  "Recovered Song",
+		ArtistName: "Artist",
+		Playing:    true,
+		ProgressMS: 12000,
+		DurationMS: 200000,
+		Volume:     80,
+		OpGen:      5,
+	}
+
+	now := time.Now()
+	// Authoritative output-recovery warning preserves live TrackID/Playing/Volume instead of blanking Now Playing.
+	ch <- &librespot.PlaybackStateUpdate{
+		StateGen:   10,
+		OpGen:      5,
+		EmittedAt:  now,
+		DeviceID:   "dev-1",
+		TrackID:    "track-1",
+		Playing:    true,
+		ProgressMS: 12000,
+		DurationMS: 200000,
+		Volume:     80,
+		Error:      "output error — playback recovered",
+	}
+	msg := recvMsg()
+	if _, ok := msg.(playbackStateMsg); !ok {
+		t.Fatalf("expected playbackStateMsg for output recovery warning, got %T", msg)
+	}
+	next, _ := m.Update(msg)
+	m = next.(model)
+	if m.transport.playbackErr == nil || m.transport.playbackErr.Error() != "output error — playback recovered" || m.transport.playbackErrTerminal {
+		t.Fatalf("expected non-terminal output-recovery warning, got err=%v terminal=%t",
+			m.transport.playbackErr, m.transport.playbackErrTerminal)
+	}
+	if m.transport.status == nil || m.transport.status.TrackID != "track-1" || m.transport.status.TrackName != "Recovered Song" ||
+		!m.transport.status.Playing || m.transport.status.Volume != 80 || m.transport.status.DurationMS != 200000 {
+		t.Fatalf("output-recovery warning wiped live Now Playing status: %+v", m.transport.status)
+	}
+
+	// Authoritative end-guard terminal error preserves TrackID/metadata/Volume while marking TerminalError.
+	ch <- &librespot.PlaybackStateUpdate{
+		StateGen:      11,
+		OpGen:         5,
+		EmittedAt:     now.Add(100 * time.Millisecond),
+		DeviceID:      "dev-1",
+		TrackID:       "track-1",
+		Playing:       false,
+		ProgressMS:    199000,
+		DurationMS:    200000,
+		Volume:        80,
+		Error:         "playback stuck: failed to advance to the next track",
+		TerminalError: true,
+	}
+	msg = recvMsg()
+	if _, ok := msg.(playbackStateMsg); !ok {
+		t.Fatalf("expected playbackStateMsg for end-guard terminal error, got %T", msg)
+	}
+	next, _ = m.Update(msg)
+	m = next.(model)
+	if m.transport.playbackErr == nil || m.transport.playbackErr.Error() != "playback stuck: failed to advance to the next track" ||
+		!m.transport.playbackErrTerminal || m.transport.status == nil || !m.transport.status.TerminalError {
+		t.Fatalf("expected terminal end-guard error, got err=%v terminal=%t status=%+v",
+			m.transport.playbackErr, m.transport.playbackErrTerminal, m.transport.status)
+	}
+	if m.transport.status.TrackID != "track-1" || m.transport.status.TrackName != "Recovered Song" || m.transport.status.Volume != 80 {
+		t.Fatalf("end-guard terminal error wiped Now Playing snapshot fields: %+v", m.transport.status)
+	}
+}

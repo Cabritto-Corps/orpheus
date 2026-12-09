@@ -486,7 +486,7 @@ func (p *AppPlayer) queueJumpAsync(index int, opGen uint64, reqToken int) error 
 		return errors.New("no queue loaded")
 	}
 	if !p.state.tracks.GoToQueueEntry(index) {
-		p.emitQueueEditError("queue changed — retry the edit")
+		p.emitCommandFailure(opGen, reqToken, "queue changed — retry the edit", false)
 		return errors.New("queue jump out of range")
 	}
 	p.syncPlayerTrackState(p.state.tracks, nil)
@@ -908,9 +908,9 @@ func (p *AppPlayer) commitTrackLoadOnOwner(
 	p.emitPlaybackState()
 	p.maybeWarmQueueHeadImages()
 	if reason == "output_error_reload" {
-		p.emitAuthoritativeUpdate(&PlaybackStateUpdate{Error: "output error — playback recovered", OpGen: opGen})
+		p.emitCommandFailure(opGen, 0, "output error — playback recovered", false)
 	} else if adv != nil && adv.source == "output_error_recovery" {
-		p.emitAuthoritativeUpdate(&PlaybackStateUpdate{Error: "output error — skipped to next track", OpGen: opGen})
+		p.emitCommandFailure(opGen, 0, "output error — skipped to next track", false)
 	}
 	replyDealer(dealerReq, true)
 }
