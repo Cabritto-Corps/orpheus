@@ -70,30 +70,43 @@ func NewAppPlayer(ctx context.Context, runtime *Runtime, sess *session.Session) 
 
 	p.initState()
 
-	pl, err := player.NewPlayer(&player.Options{
-		Spclient:                  sess.Spclient(),
-		AudioKey:                  sess.AudioKey(),
-		Events:                    sess.Events(),
-		Log:                       runtime.Log,
-		FlacEnabled:               runtime.Cfg.FlacEnabled,
-		Cache:                     audioCache,
-		CrossfadeSamples:          int(runtime.Cfg.CrossfadeSeconds * float64(player.SampleRate*player.Channels)),
-		NormalisationEnabled:      true,
-		NormalisationUseAlbumGain: false,
-		NormalisationPregain:      0,
-		CountryCode:               new(string),
-		AudioBackend:              runtime.Cfg.AudioBackend,
-		AudioDevice:               runtime.Cfg.AudioDevice,
-		MixerDevice:               runtime.Cfg.MixerDevice,
-		MixerControlName:          runtime.Cfg.MixerControlName,
-		AudioBufferTime:           runtime.Cfg.AudioBufferTime,
-		AudioPeriodCount:          runtime.Cfg.AudioPeriodCount,
-		ExternalVolume:            runtime.Cfg.ExternalVolume,
-		VolumeUpdate:              volumeUpdate,
-	})
+	pl, err := player.NewPlayer(newPlayerOptions(runtime, sess, audioCache, volumeUpdate))
 	if err != nil {
 		return nil, fmt.Errorf("new player: %w", err)
 	}
 	p.player = pl
 	return p, nil
+}
+
+func newPlayerOptions(runtime *Runtime, sess *session.Session, audioCache *golibrespotcache.Cache, volumeUpdate chan float32) *player.Options {
+	cfg := DefaultConfig()
+	if runtime != nil && runtime.Cfg != nil {
+		cfg = runtime.Cfg
+	}
+	opts := &player.Options{
+		FlacEnabled:               cfg.FlacEnabled,
+		Cache:                     audioCache,
+		CrossfadeSamples:          int(cfg.CrossfadeSeconds * float64(player.SampleRate*player.Channels)),
+		NormalisationEnabled:      cfg.NormalisationEnabled,
+		NormalisationUseAlbumGain: cfg.NormalisationUseAlbumGain,
+		NormalisationPregain:      float32(cfg.NormalisationPregain),
+		CountryCode:               new(string),
+		AudioBackend:              cfg.AudioBackend,
+		AudioDevice:               cfg.AudioDevice,
+		MixerDevice:               cfg.MixerDevice,
+		MixerControlName:          cfg.MixerControlName,
+		AudioBufferTime:           cfg.AudioBufferTime,
+		AudioPeriodCount:          cfg.AudioPeriodCount,
+		ExternalVolume:            cfg.ExternalVolume,
+		VolumeUpdate:              volumeUpdate,
+	}
+	if runtime != nil {
+		opts.Log = runtime.Log
+	}
+	if sess != nil {
+		opts.Spclient = sess.Spclient()
+		opts.AudioKey = sess.AudioKey()
+		opts.Events = sess.Events()
+	}
+	return opts
 }

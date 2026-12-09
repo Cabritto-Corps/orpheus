@@ -17,25 +17,32 @@ import (
 )
 
 type Config struct {
-	SpotifyClientID   string
-	RedirectURI       string
-	Scopes            []string
-	DeviceName        string
-	TokenPath         string
-	SettingsPath      string
-	KeysPath          string
-	Theme             string
-	ThemePath         string
-	EnvPath           string
-	NerdFonts         bool
-	OnSongChange      string
-	LogFile           string
-	AudioCacheEnabled bool
-	AudioCacheSizeMB  int64
-	AudioCacheDir     string
-	Crossfade         bool
-	CrossfadeSeconds  float64
-	ImageStyle        string
+	SpotifyClientID                string
+	RedirectURI                    string
+	Scopes                         []string
+	DeviceName                     string
+	TokenPath                      string
+	SettingsPath                   string
+	KeysPath                       string
+	Theme                          string
+	ThemePath                      string
+	EnvPath                        string
+	NerdFonts                      bool
+	OnSongChange                   string
+	LogFile                        string
+	AudioCacheEnabled              bool
+	AudioCacheSizeMB               int64
+	AudioCacheDir                  string
+	Crossfade                      bool
+	CrossfadeSeconds               float64
+	ImageStyle                     string
+	AudioBitrate                   int
+	AudioBackend                   string
+	AudioDevice                    string
+	DisableAutoplay                bool
+	AudioNormalisationEnabled      bool
+	AudioNormalisationUseAlbumGain bool
+	AudioNormalisationPregain      float64
 }
 
 func LoadFromEnv() (Config, error) {
@@ -43,24 +50,31 @@ func LoadFromEnv() (Config, error) {
 	loadEnvFile()
 
 	cfg := Config{
-		SpotifyClientID:   envAny("spotify_client_id", "SPOTIFY_CLIENT_ID"),
-		RedirectURI:       envDefault("spotify_redirect_uri", "http://127.0.0.1:8989/callback"),
-		Scopes:            splitCSV(envDefault("spotify_scopes", "streaming,user-read-playback-state,user-modify-playback-state,user-read-currently-playing,user-read-recently-played,playlist-read-private,playlist-read-collaborative,user-library-read")),
-		DeviceName:        envDefault("spotify_device_name", "orpheus"),
-		TokenPath:         envDefault("orpheus_token_path", defaultTokenPath()),
-		SettingsPath:      envDefault("orpheus_config_file", defaultSettingsPath()),
-		KeysPath:          envDefault("orpheus_keys_file", defaultKeysPath()),
-		Theme:             envDefault("orpheus_theme", "default"),
-		ThemePath:         envDefault("orpheus_theme_file", defaultThemePath()),
-		EnvPath:           resolveEnvFilePath(),
-		NerdFonts:         resolveNerdFonts(os.Getenv("orpheus_nerd_fonts")),
-		OnSongChange:      envDefault("orpheus_on_song_change", ""),
-		LogFile:           envDefault("orpheus_log_file", defaultLogPath()),
-		AudioCacheEnabled: envBool("orpheus_audio_cache_enabled", false),
-		AudioCacheSizeMB:  envInt64("orpheus_audio_cache_size_mb", 1024),
-		AudioCacheDir:     envDefault("orpheus_audio_cache_dir", ""),
-		Crossfade:         envBool("orpheus_crossfade", false),
-		CrossfadeSeconds:  envFloat64("orpheus_crossfade_seconds", 3),
+		SpotifyClientID:                envAny("spotify_client_id", "SPOTIFY_CLIENT_ID"),
+		RedirectURI:                    envDefault("spotify_redirect_uri", "http://127.0.0.1:8989/callback"),
+		Scopes:                         splitCSV(envDefault("spotify_scopes", "streaming,user-read-playback-state,user-modify-playback-state,user-read-currently-playing,user-read-recently-played,playlist-read-private,playlist-read-collaborative,user-library-read")),
+		DeviceName:                     envDefault("spotify_device_name", "orpheus"),
+		TokenPath:                      envDefault("orpheus_token_path", defaultTokenPath()),
+		SettingsPath:                   envDefault("orpheus_config_file", defaultSettingsPath()),
+		KeysPath:                       envDefault("orpheus_keys_file", defaultKeysPath()),
+		Theme:                          envDefault("orpheus_theme", "default"),
+		ThemePath:                      envDefault("orpheus_theme_file", defaultThemePath()),
+		EnvPath:                        resolveEnvFilePath(),
+		NerdFonts:                      resolveNerdFonts(os.Getenv("orpheus_nerd_fonts")),
+		OnSongChange:                   envDefault("orpheus_on_song_change", ""),
+		LogFile:                        envDefault("orpheus_log_file", defaultLogPath()),
+		AudioCacheEnabled:              envBool("orpheus_audio_cache_enabled", false),
+		AudioCacheSizeMB:               envInt64("orpheus_audio_cache_size_mb", 1024),
+		AudioCacheDir:                  envDefault("orpheus_audio_cache_dir", ""),
+		Crossfade:                      envBool("orpheus_crossfade", false),
+		CrossfadeSeconds:               envFloat64("orpheus_crossfade_seconds", 3),
+		AudioBitrate:                   envAudioBitrate("orpheus_bitrate", DefaultAudioBitrate),
+		AudioBackend:                   envAudioBackend("orpheus_audio_backend", DefaultAudioBackend()),
+		AudioDevice:                    envAudioDevice("orpheus_audio_device", DefaultAudioDevice),
+		DisableAutoplay:                envBool("orpheus_disable_autoplay", DefaultDisableAutoplay),
+		AudioNormalisationEnabled:      envBool("orpheus_normalisation_enabled", DefaultNormalisationEnabled),
+		AudioNormalisationUseAlbumGain: envBool("orpheus_normalisation_use_album_gain", DefaultNormalisationUseAlbumGain),
+		AudioNormalisationPregain:      envNormalisationPregain("orpheus_normalisation_pregain", DefaultNormalisationPregain),
 	}
 
 	ApplyAppSettings(&cfg, LoadAppSettings(cfg.SettingsPath))

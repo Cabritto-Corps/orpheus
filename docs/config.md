@@ -53,6 +53,13 @@ Every listed action can be rebound in **Settings → Keybinds** (`o`) or in `key
 | `seek_back` | `left` |
 | `seek_fwd` | `right` |
 | `tab` | `tab` |
+| `tab_prev` | `shift+tab` |
+| `tab_1` | `1` |
+| `tab_2` | `2` |
+| `tab_3` | `3` |
+| `tab_4` | `4` |
+| `tab_5` | `5` |
+| `jump_context` | `g` |
 | `refresh` | `r` |
 | `filter` | `/` |
 | `search` | `ctrl+f`, `ctrl+l`, `f3` |
@@ -61,10 +68,12 @@ Every listed action can be rebound in **Settings → Keybinds** (`o`) or in `key
 | `settings` | `o` |
 | `close_modal` | `esc` |
 | `quit` | `q`, `ctrl+c` (always retained) |
-| `queue_up` | `up` |
-| `queue_down` | `down` |
+| `queue_up` | `up`, `k` |
+| `queue_down` | `down`, `j` |
 | `queue_jump` | `enter`, `return` |
+| `queue_add` | `a` |
 | `queue_remove` | `x`, `d` |
+| `queue_clear` | `X` |
 | `queue_move_up` | `[` |
 | `queue_move_down` | `]` |
 
@@ -86,9 +95,28 @@ Settings changed in the modal are written here. A value present in `config.json`
 {
   "crossfade": { "enabled": true, "seconds": 4 },
   "audio_cache": { "enabled": true, "size_mb": 2048 },
-  "images": { "style": "pixelated" }
+  "images": { "style": "pixelated" },
+  "audio": {
+    "bitrate": 320,
+    "backend": "pulseaudio",
+    "device": "default",
+    "disable_autoplay": false,
+    "normalisation_enabled": true,
+    "normalisation_use_album_gain": false,
+    "normalisation_pregain": 0
+  }
 }
 ```
+
+The optional `"audio"` section controls playback quality, output backend, autoplay, and ReplayGain loudness normalization (`config.json` overrides `orpheus_*` environment variables, which override built-in defaults; omitted keys inherit the environment or default). Changes under `"audio"` are applied when creating the playback engine, so restart Orpheus for updates to take effect:
+
+- `bitrate`: `96`, `160` (default), or `320` kbps. Requesting `320` kbps requires Spotify Premium and stream availability for that track/session; if unavailable, playback uses the best supported format Spotify offers.
+- `backend`: `pulseaudio`, `alsa`, `pipe`, or `audio-toolbox` (defaults to `pulseaudio` on Linux and `audio-toolbox` on macOS).
+- `device`: non-empty audio output device name (default `"default"`).
+- `disable_autoplay`: when `true`, playback stops after the context/queue ends instead of rolling over to Spotify autoplay recommendations (default `false`).
+- `normalisation_enabled`: enable ReplayGain loudness normalization (default `true`).
+- `normalisation_use_album_gain`: normalize using album gain instead of track gain (default `false`).
+- `normalisation_pregain`: gain offset in dB from `-12` to `12` (default `0`).
 
 The **Images** setting selects `rendered` or `pixelated` cover art. `rendered` uses Kitty graphics when supported, with the half-block ANSI renderer as a fallback. `pixelated` uses half-block ANSI art. This applies to the large cover and Search/Recents thumbnails. Kitty graphics in tmux require `set -g allow-passthrough on` (tmux 3.3+); Orpheus wraps Kitty sequences for tmux when `$TMUX` is set.
 
@@ -114,6 +142,13 @@ An explicit `config.json` image style wins over `ORPHEUS_IMAGE_PROTOCOL`. Withou
 | `orpheus_audio_cache_enabled` | `false` | Enable encrypted on-disk audio cache |
 | `orpheus_audio_cache_size_mb` | `1024` | Cache limit, 64–4096 MB |
 | `orpheus_audio_cache_dir` | platform cache directory | Optional cache location; by default `os.UserCacheDir()/orpheus/audio-cache` (`~/.cache/orpheus/audio-cache` on Linux and `~/Library/Caches/orpheus/audio-cache` on macOS). If the user cache directory cannot be resolved, Orpheus falls back to `<config-dir>/cache/audio`. |
+| `orpheus_bitrate` | `160` | Stream bitrate in kbps (`96`, `160`, or `320`; `320` depends on Spotify Premium and format availability) |
+| `orpheus_audio_backend` | `pulseaudio` (Linux), `audio-toolbox` (macOS) | Audio output backend (`pulseaudio`, `alsa`, `pipe`, or `audio-toolbox`) |
+| `orpheus_audio_device` | `default` | Audio output device name (non-empty trimmed string) |
+| `orpheus_disable_autoplay` | `false` | Disable Spotify autoplay radio after the queue finishes |
+| `orpheus_normalisation_enabled` | `true` | Enable loudness normalization |
+| `orpheus_normalisation_use_album_gain` | `false` | Use album gain instead of track gain for loudness normalization |
+| `orpheus_normalisation_pregain` | `0` | Loudness pregain offset in dB (`-12` to `12`) |
 | `orpheus_on_song_change` | empty | Optional command template run after a track change |
 
 For `orpheus_on_song_change`, `{track}`, `{artist}`, and `{id}` are replaced with the current track name, artist, and Spotify track ID. The command also receives `ORPHEUS_TRACK`, `ORPHEUS_ARTIST`, and `ORPHEUS_TRACK_ID` environment variables. Orpheus splits the expanded string on whitespace into an executable and arguments; it does not interpret shell quoting, pipes, or other shell syntax. The command has a 10-second timeout, and its stdout and stderr are discarded so they do not corrupt the terminal display.
@@ -138,7 +173,7 @@ For `orpheus_on_song_change`, `{track}`, `{artist}`, and `{id}` are replaced wit
 
 ## Invalid values
 
-Invalid settings such as `orpheus_crossfade_seconds=abc` fall back to defaults and appear as warnings from the Settings modal and `orpheus check`. Invalid values for `orpheus_nerd_fonts` are logged and use automatic detection; they are not included in `config.Warnings()`.
+Invalid settings such as `orpheus_crossfade_seconds=abc`, unsupported `orpheus_bitrate`/`audio.bitrate`, unsupported `audio.backend`, blank `audio.device`, or out-of-range `normalisation_pregain` fall back to defaults and appear as warnings from the Settings modal and `orpheus check`. Invalid values for `orpheus_nerd_fonts` are logged and use automatic detection; they are not included in `config.Warnings()`.
 
 ## See also
 
