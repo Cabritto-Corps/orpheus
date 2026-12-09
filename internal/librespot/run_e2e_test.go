@@ -1896,3 +1896,114 @@ func TestRunQueueAddWithoutActiveContextEmitsCorrelatedError(t *testing.T) {
 		t.Fatal("idle queue add must not auto-start or populate a context")
 	}
 }
+
+func TestRunQueueEditReplacesStaleSecondaryStream(t *testing.T) {
+	u1, u2, u3, q1, q2 := makeTrackURI(1), makeTrackURI(2), makeTrackURI(3), makeTrackURI(91), makeTrackURI(92)
+	h := newRunHarness(t, []string{u1, u2, u3})
+	seedActiveControllablePrimary(t, h, h.player.state.tracks, u1, 60_000, 0)
+
+	var srcMu sync.Mutex
+	sourcesByURI := make(map[string][]*controllableAudioSource)
+	h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+		s, src := newControllableTestStream(t, id.Uri(), 60_000)
+		srcMu.Lock()
+		sourcesByURI[id.Uri()] = append(sourcesByURI[id.Uri()], src)
+		srcMu.Unlock()
+		return s, nil
+	}
+	h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+	h.start(t)
+
+	waitOutputSecondary := func(wantURI string) *player.Stream {
+		t.Helper()
+		wantID, err := golibrespot.SpotifyIdFromUri(wantURI)
+		if err != nil {
+			t.Fatalf("parse uri %s: %v", wantURI, err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			h.player.outputOpMu.Lock()
+			sec := h.player.outputSecondary
+			h.player.outputOpMu.Unlock()
+			if sec != nil && sec.Is(*wantID) {
+				return sec
+			}
+			if time.Now().After(deadline) {
+				gotURI := "<nil>"
+				if sec != nil {
+					gotURI = sec.RequestedId.Uri()
+				}
+				t.Fatalf("timed out waiting for outputSecondary %s (got %s)", wantURI, gotURI)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	waitControllableClosed := func(src *controllableAudioSource) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			src.mu.Lock()
+			closed := src.closed
+			src.mu.Unlock()
+			if closed {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for displaced secondary source to close")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandSkipNext}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == golibrespot.NormalizeSpotifyId(u2) && u.Playing
+	})
+	staleU3 := waitOutputSecondary(u3)
+
+	// Queueing q1 while u3 is staged must replace outputSecondary with q1 and close u3.
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandQueueAdd, URI: q1, ReqToken: 1}
+	waitOutputSecondary(q1)
+	waitControllableClosed(staleU3.Source.(*controllableAudioSource))
+
+	// Add q2, skip to q1 so q2 stages as secondary, then clear the pending manual queue.
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandQueueAdd, URI: q2, ReqToken: 2}
+	q1ID := golibrespot.NormalizeSpotifyId(q1)
+	q2ID := golibrespot.NormalizeSpotifyId(q2)
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.QueueIncluded && len(u.Queue) >= 2 && u.Queue[0].ID == q1ID && u.Queue[1].ID == q2ID
+	})
+
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandSkipNext}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == q1ID && u.Playing
+	})
+	stagedQ2 := waitOutputSecondary(q2)
+
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandQueueClear, ReqToken: 3}
+	waitOutputSecondary(u3)
+	waitControllableClosed(stagedQ2.Source.(*controllableAudioSource))
+
+	// Natural track end on q1 must advance onto u3 rather than cleared q2.
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandSeek, Position: 59_980}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == q1ID && u.ProgressMS >= 59_000 && u.Error == ""
+	})
+	srcMu.Lock()
+	q1Sources := sourcesByURI[q1]
+	var q1Src *controllableAudioSource
+	if len(q1Sources) > 0 {
+		q1Src = q1Sources[len(q1Sources)-1]
+	}
+	srcMu.Unlock()
+	if q1Src == nil {
+		t.Fatal("missing source for q1")
+	}
+	q1Src.triggerEOF()
+
+	u3ID := golibrespot.NormalizeSpotifyId(u3)
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == u3ID && u.Playing && u.Error == ""
+	})
+}

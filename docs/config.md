@@ -39,7 +39,7 @@ The in-app Client ID setup can create or update the selected `.env` atomically a
 
 ## Key bindings (`keys.json`)
 
-Every listed action can be rebound in **Settings → Keybinds** (`o`) or in `keys.json`. Each value may be one string or an array of strings; arrays assign aliases. The file only needs actions you want to override. Key names are lowercase, such as `ctrl+f`, `f3`, `tab`, `up`, or a printable character. The `quit` action always retains `ctrl+c`, even if you omit it from the override.
+Every listed action can be rebound in **Settings → Keybinds** (`o`) or in `keys.json`. Each value may be one string or an array of strings; arrays assign aliases. The file only needs actions you want to override. Named keys and modifiers are lowercase, such as `ctrl+f`, `f3`, `tab`, or `up`; printable character keys are case-sensitive (for example, `x` vs `X`). The `quit` action always retains `ctrl+c`, even if you omit it from the override.
 
 | Action | Default key(s) |
 | --- | --- |
@@ -111,8 +111,8 @@ Settings changed in the modal are written here. A value present in `config.json`
 The optional `"audio"` section controls playback quality, output backend, autoplay, and ReplayGain loudness normalization (`config.json` overrides `orpheus_*` environment variables, which override built-in defaults; omitted keys inherit the environment or default). Changes under `"audio"` are applied when creating the playback engine, so restart Orpheus for updates to take effect:
 
 - `bitrate`: `96`, `160` (default), or `320` kbps. Requesting `320` kbps requires Spotify Premium and stream availability for that track/session; if unavailable, playback uses the best supported format Spotify offers.
-- `backend`: `pulseaudio`, `alsa`, `pipe`, or `audio-toolbox` (defaults to `pulseaudio` on Linux and `audio-toolbox` on macOS).
-- `device`: non-empty audio output device name (default `"default"`).
+- `backend`: `pulseaudio` or `alsa` on Linux (default `pulseaudio`); `audio-toolbox` or `pulseaudio` on macOS (default `audio-toolbox`).
+- `device`: non-empty ALSA audio output device name (applies to the `alsa` backend; default `"default"`).
 - `disable_autoplay`: when `true`, playback stops after the context/queue ends instead of rolling over to Spotify autoplay recommendations (default `false`).
 - `normalisation_enabled`: enable ReplayGain loudness normalization (default `true`).
 - `normalisation_use_album_gain`: normalize using album gain instead of track gain (default `false`).
@@ -143,8 +143,8 @@ An explicit `config.json` image style wins over `ORPHEUS_IMAGE_PROTOCOL`. Withou
 | `orpheus_audio_cache_size_mb` | `1024` | Cache limit, 64–4096 MB |
 | `orpheus_audio_cache_dir` | platform cache directory | Optional cache location; by default `os.UserCacheDir()/orpheus/audio-cache` (`~/.cache/orpheus/audio-cache` on Linux and `~/Library/Caches/orpheus/audio-cache` on macOS). If the user cache directory cannot be resolved, Orpheus falls back to `<config-dir>/cache/audio`. |
 | `orpheus_bitrate` | `160` | Stream bitrate in kbps (`96`, `160`, or `320`; `320` depends on Spotify Premium and format availability) |
-| `orpheus_audio_backend` | `pulseaudio` (Linux), `audio-toolbox` (macOS) | Audio output backend (`pulseaudio`, `alsa`, `pipe`, or `audio-toolbox`) |
-| `orpheus_audio_device` | `default` | Audio output device name (non-empty trimmed string) |
+| `orpheus_audio_backend` | `pulseaudio` (Linux), `audio-toolbox` (macOS) | Audio output backend (`pulseaudio` or `alsa` on Linux; `audio-toolbox` or `pulseaudio` on macOS) |
+| `orpheus_audio_device` | `default` | Audio output device name for the `alsa` backend (non-empty trimmed string) |
 | `orpheus_disable_autoplay` | `false` | Disable Spotify autoplay radio after the queue finishes |
 | `orpheus_normalisation_enabled` | `true` | Enable loudness normalization |
 | `orpheus_normalisation_use_album_gain` | `false` | Use album gain instead of track gain for loudness normalization |

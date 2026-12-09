@@ -1,8 +1,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -26,6 +28,49 @@ func isolateAudioEnv(t *testing.T) string {
 		t.Setenv(key, "")
 	}
 	return cfgPath
+}
+
+func osBackendPair() (defaultBackend, altBackend, foreignBackend string) {
+	if runtime.GOOS == "darwin" {
+		return "audio-toolbox", "pulseaudio", "alsa"
+	}
+	return "pulseaudio", "alsa", "audio-toolbox"
+}
+
+func TestAudioBackendOSSupport(t *testing.T) {
+	if got := defaultAudioBackendForOS("linux"); got != "pulseaudio" {
+		t.Fatalf("defaultAudioBackendForOS(linux) = %q, want pulseaudio", got)
+	}
+	if got := defaultAudioBackendForOS("darwin"); got != "audio-toolbox" {
+		t.Fatalf("defaultAudioBackendForOS(darwin) = %q, want audio-toolbox", got)
+	}
+
+	cases := []struct {
+		goos   string
+		raw    string
+		want   string
+		wantOK bool
+	}{
+		{goos: "linux", raw: "pulseaudio", want: "pulseaudio", wantOK: true},
+		{goos: "linux", raw: " ALSA ", want: "alsa", wantOK: true},
+		{goos: "linux", raw: "pipe", want: "", wantOK: false},
+		{goos: "linux", raw: "audio-toolbox", want: "", wantOK: false},
+		{goos: "linux", raw: "oss", want: "", wantOK: false},
+		{goos: "linux", raw: "", want: "", wantOK: false},
+		{goos: "darwin", raw: "audio-toolbox", want: "audio-toolbox", wantOK: true},
+		{goos: "darwin", raw: " PULSEAUDIO ", want: "pulseaudio", wantOK: true},
+		{goos: "darwin", raw: "pipe", want: "", wantOK: false},
+		{goos: "darwin", raw: "alsa", want: "", wantOK: false},
+		{goos: "darwin", raw: "oss", want: "", wantOK: false},
+		{goos: "darwin", raw: "", want: "", wantOK: false},
+	}
+	for _, tc := range cases {
+		got, ok := normalizeAudioBackendForOS(tc.raw, tc.goos)
+		if got != tc.want || ok != tc.wantOK {
+			t.Fatalf("normalizeAudioBackendForOS(%q, %q) = (%q, %t), want (%q, %t)",
+				tc.raw, tc.goos, got, ok, tc.want, tc.wantOK)
+		}
+	}
 }
 
 func TestLoadFromEnvAudioDefaults(t *testing.T) {
@@ -63,9 +108,10 @@ func TestLoadFromEnvAudioDefaults(t *testing.T) {
 
 func TestLoadFromEnvAudioEnvAndConfigPrecedence(t *testing.T) {
 	cfgPath := isolateAudioEnv(t)
+	defaultBackend, altBackend, _ := osBackendPair()
 
 	t.Setenv("orpheus_bitrate", "320")
-	t.Setenv("orpheus_audio_backend", " ALSA ")
+	t.Setenv("orpheus_audio_backend", " "+strings.ToUpper(altBackend)+" ")
 	t.Setenv("orpheus_audio_device", "  hw:1,0  ")
 	t.Setenv("orpheus_disable_autoplay", "true")
 	t.Setenv("orpheus_normalisation_enabled", "false")
@@ -79,7 +125,7 @@ func TestLoadFromEnvAudioEnvAndConfigPrecedence(t *testing.T) {
 	if len(Warnings()) != 0 {
 		t.Fatalf("unexpected warnings with valid env: %v", Warnings())
 	}
-	if cfg.AudioBitrate != 320 || cfg.AudioBackend != "alsa" || cfg.AudioDevice != "hw:1,0" ||
+	if cfg.AudioBitrate != 320 || cfg.AudioBackend != altBackend || cfg.AudioDevice != "hw:1,0" ||
 		!cfg.DisableAutoplay || cfg.AudioNormalisationEnabled || !cfg.AudioNormalisationUseAlbumGain ||
 		cfg.AudioNormalisationPregain != -4.5 {
 		t.Fatalf("env audio config mismatch: %+v", cfg)
@@ -99,23 +145,23 @@ func TestLoadFromEnvAudioEnvAndConfigPrecedence(t *testing.T) {
 	if cfg.AudioNormalisationPregain != 2.5 {
 		t.Fatalf("AudioNormalisationPregain = %v, want 2.5", cfg.AudioNormalisationPregain)
 	}
-	if cfg.AudioBackend != "alsa" || cfg.AudioDevice != "hw:1,0" || !cfg.DisableAutoplay ||
+	if cfg.AudioBackend != altBackend || cfg.AudioDevice != "hw:1,0" || !cfg.DisableAutoplay ||
 		cfg.AudioNormalisationEnabled || !cfg.AudioNormalisationUseAlbumGain {
 		t.Fatalf("omitted config.json fields lost env fallback: %+v", cfg)
 	}
 
 	// Full config.json overrides all env values.
-	fullJSON := `{
+	fullJSON := fmt.Sprintf(`{
 		"audio": {
 			"bitrate": 160,
-			"backend": "pipe",
+			"backend": %q,
 			"device": "  plug:dmix  ",
 			"disable_autoplay": false,
 			"normalisation_enabled": true,
 			"normalisation_use_album_gain": false,
 			"normalisation_pregain": -12
 		}
-	}`
+	}`, defaultBackend)
 	if err := os.WriteFile(cfgPath, []byte(fullJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +169,7 @@ func TestLoadFromEnvAudioEnvAndConfigPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFromEnv() full config.json error = %v", err)
 	}
-	if cfg.AudioBitrate != 160 || cfg.AudioBackend != "pipe" || cfg.AudioDevice != "plug:dmix" ||
+	if cfg.AudioBitrate != 160 || cfg.AudioBackend != defaultBackend || cfg.AudioDevice != "plug:dmix" ||
 		cfg.DisableAutoplay || !cfg.AudioNormalisationEnabled || cfg.AudioNormalisationUseAlbumGain ||
 		cfg.AudioNormalisationPregain != -12 {
 		t.Fatalf("full config.json did not override env: %+v", cfg)
@@ -138,7 +184,7 @@ func TestLoadFromEnvAudioEnvAndConfigPrecedence(t *testing.T) {
 	}
 	loaded := LoadAppSettings(cfgPath)
 	if loaded.Audio == nil || loaded.Audio.Bitrate == nil || *loaded.Audio.Bitrate != 160 ||
-		loaded.Audio.Backend == nil || *loaded.Audio.Backend != "pipe" {
+		loaded.Audio.Backend == nil || *loaded.Audio.Backend != defaultBackend {
 		t.Fatalf("SaveAppSettings dropped audio block: %+v", loaded.Audio)
 	}
 	if loaded.Images == nil || loaded.Images.Style == nil || *loaded.Images.Style != ImageStylePixelated {
@@ -196,9 +242,10 @@ func TestLoadFromEnvAudioInvalidEnvWarnsAndFallsBack(t *testing.T) {
 
 func TestLoadFromEnvAudioInvalidConfigJSONWarnsAndFallsBack(t *testing.T) {
 	cfgPath := isolateAudioEnv(t)
+	_, altBackend, foreignBackend := osBackendPair()
 
 	t.Setenv("orpheus_bitrate", "320")
-	t.Setenv("orpheus_audio_backend", "pipe")
+	t.Setenv("orpheus_audio_backend", altBackend)
 	t.Setenv("orpheus_audio_device", "hw:0,1")
 	t.Setenv("orpheus_normalisation_pregain", "-3")
 
@@ -241,5 +288,41 @@ func TestLoadFromEnvAudioInvalidConfigJSONWarnsAndFallsBack(t *testing.T) {
 		if !strings.Contains(warnings, key) {
 			t.Fatalf("expected warning for %s in %q", key, warnings)
 		}
+	}
+
+	for _, unsupported := range []string{"pipe", foreignBackend} {
+		t.Run("env_"+unsupported, func(t *testing.T) {
+			isolateAudioEnv(t)
+			t.Setenv("orpheus_audio_backend", unsupported)
+			cfg, err := LoadFromEnv()
+			if err != nil {
+				t.Fatalf("LoadFromEnv(%q) error = %v", unsupported, err)
+			}
+			if cfg.AudioBackend != DefaultAudioBackend() {
+				t.Fatalf("AudioBackend = %q, want %q for unsupported env backend %q", cfg.AudioBackend, DefaultAudioBackend(), unsupported)
+			}
+			if w := strings.Join(Warnings(), "\n"); !strings.Contains(w, "orpheus_audio_backend") {
+				t.Fatalf("expected orpheus_audio_backend warning for %q, got %q", unsupported, w)
+			}
+		})
+
+		t.Run("json_"+unsupported, func(t *testing.T) {
+			p := isolateAudioEnv(t)
+			t.Setenv("orpheus_audio_backend", altBackend)
+			body := fmt.Sprintf(`{"audio":{"backend":%q}}`, unsupported)
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadFromEnv()
+			if err != nil {
+				t.Fatalf("LoadFromEnv(json %q) error = %v", unsupported, err)
+			}
+			if cfg.AudioBackend != DefaultAudioBackend() {
+				t.Fatalf("AudioBackend = %q, want %q for unsupported json backend %q", cfg.AudioBackend, DefaultAudioBackend(), unsupported)
+			}
+			if w := strings.Join(Warnings(), "\n"); !strings.Contains(w, "audio.backend") {
+				t.Fatalf("expected audio.backend warning for %q, got %q", unsupported, w)
+			}
+		})
 	}
 }

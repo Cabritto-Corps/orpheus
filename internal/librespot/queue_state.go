@@ -54,6 +54,48 @@ func (p *AppPlayer) resetQueueMetaForContext() {
 	p.queueMetaRetriesLeft.Store(int32(queueMetaRetryBudget))
 }
 
+func mergeCachedQueueEntry(e PlaybackStateQueueEntry, prev *PlaybackStateQueueEntry) PlaybackStateQueueEntry {
+	if prev != nil {
+		if e.Name == "" {
+			e.Name = prev.Name
+		}
+		if (e.Artist == "" || e.Artist == "-") && prev.Artist != "" && prev.Artist != "-" {
+			e.Artist = prev.Artist
+		}
+		if e.AlbumID == "" {
+			e.AlbumID = prev.AlbumID
+		}
+		if e.ArtistID == "" {
+			e.ArtistID = prev.ArtistID
+		}
+		if e.ImageURL == "" {
+			e.ImageURL = prev.ImageURL
+		}
+		if e.DurationMS <= 0 && prev.DurationMS > 0 {
+			e.DurationMS = prev.DurationMS
+		}
+	}
+	if e.Artist == "" {
+		e.Artist = "-"
+	}
+	return e
+}
+
+func (p *AppPlayer) mergeAndStoreQueueMeta(id string, e PlaybackStateQueueEntry) (prev *PlaybackStateQueueEntry, merged PlaybackStateQueueEntry) {
+	p.queueMetaMu.Lock()
+	defer p.queueMetaMu.Unlock()
+	if p.queueMetaCache == nil {
+		p.queueMetaCache = cache.NewLRU[string, PlaybackStateQueueEntry](8192)
+	}
+	if existing, ok := p.queueMetaCache.Peek(id); ok {
+		prevCopy := existing
+		prev = &prevCopy
+	}
+	merged = mergeCachedQueueEntry(e, prev)
+	p.queueMetaCache.Set(id, merged)
+	return prev, merged
+}
+
 func (p *AppPlayer) seedQueueMeta(seeds []PlaybackStateQueueEntry) {
 	for _, e := range seeds {
 		id := golibrespot.NormalizeSpotifyId(e.ID)
@@ -61,10 +103,7 @@ func (p *AppPlayer) seedQueueMeta(seeds []PlaybackStateQueueEntry) {
 			continue
 		}
 		e.ID = id
-		if e.Artist == "" {
-			e.Artist = "-"
-		}
-		p.setCachedQueueMeta(id, e)
+		p.mergeAndStoreQueueMeta(id, e)
 	}
 }
 
@@ -286,22 +325,17 @@ func (p *AppPlayer) mergeQueueBatchResult(batch map[string]spclient.ResolvedEntr
 		if id == "" {
 			continue
 		}
-		e := PlaybackStateQueueEntry{ID: id, Name: entry.Name, Artist: entry.Artist, DurationMS: entry.DurationMS}
-		if e.Artist == "" {
-			e.Artist = "-"
+		e := PlaybackStateQueueEntry{
+			ID:         id,
+			Name:       entry.Name,
+			Artist:     entry.Artist,
+			DurationMS: entry.DurationMS,
+			ImageURL:   queueMetaImageURL(p, entry.AlbumCoverFileId),
 		}
-		e.ImageURL = queueMetaImageURL(p, entry.AlbumCoverFileId)
-		prev := p.getCachedQueueMeta(id)
-		if e.Name == "" && prev != nil {
-			e.Name = prev.Name
-		}
-		if (e.Artist == "" || e.Artist == "-") && prev != nil && prev.Artist != "" && prev.Artist != "-" {
-			e.Artist = prev.Artist
-		}
-		if prev == nil || prev.Name != e.Name || prev.ImageURL != e.ImageURL {
+		prev, merged := p.mergeAndStoreQueueMeta(id, e)
+		if prev == nil || prev.Name != merged.Name || prev.ImageURL != merged.ImageURL {
 			changed = true
 		}
-		p.setCachedQueueMeta(id, e)
 	}
 	return changed
 }

@@ -22,7 +22,11 @@ const (
 
 // DefaultAudioBackend returns the native playback backend for the current OS.
 func DefaultAudioBackend() string {
-	if runtime.GOOS == "darwin" {
+	return defaultAudioBackendForOS(runtime.GOOS)
+}
+
+func defaultAudioBackendForOS(goos string) string {
+	if goos == "darwin" {
 		return "audio-toolbox"
 	}
 	return "pulseaudio"
@@ -37,10 +41,23 @@ func isValidAudioBitrate(bitrate int) bool {
 	}
 }
 
-func normalizeAudioBackend(raw string) (string, bool) {
+// NormalizeAudioBackend validates and normalizes an audio backend supported on the current OS.
+func NormalizeAudioBackend(raw string) (string, bool) {
+	return normalizeAudioBackendForOS(raw, runtime.GOOS)
+}
+
+func normalizeAudioBackendForOS(raw, goos string) (string, bool) {
 	v := strings.ToLower(strings.TrimSpace(raw))
+	if goos == "darwin" {
+		switch v {
+		case "audio-toolbox", "pulseaudio":
+			return v, true
+		default:
+			return "", false
+		}
+	}
 	switch v {
-	case "pulseaudio", "alsa", "pipe", "audio-toolbox":
+	case "pulseaudio", "alsa":
 		return v, true
 	default:
 		return "", false
@@ -71,7 +88,7 @@ func envAudioBackend(key, fallback string) string {
 	if raw == "" {
 		return fallback
 	}
-	v, ok := normalizeAudioBackend(raw)
+	v, ok := NormalizeAudioBackend(raw)
 	if !ok {
 		warnConfigValue(key, raw)
 		slog.Warn("invalid audio backend, using default", "key", key, "value", raw, "default", fallback)
@@ -122,7 +139,7 @@ func applyAudioSettings(cfg *Config, s *AudioSettings) {
 		}
 	}
 	if s.Backend != nil {
-		if backend, ok := normalizeAudioBackend(*s.Backend); ok {
+		if backend, ok := NormalizeAudioBackend(*s.Backend); ok {
 			cfg.AudioBackend = backend
 		} else {
 			warnConfigValue("audio.backend", *s.Backend)

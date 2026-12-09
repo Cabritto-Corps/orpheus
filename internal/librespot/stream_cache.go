@@ -183,7 +183,9 @@ func (p *AppPlayer) clearTransitionStreamCache() {
 
 func (p *AppPlayer) bumpPrefetchGeneration() uint64 {
 	next := p.prefetchGen.Add(1)
-	p.transitionCache.ResetPending()
+	if p.transitionCache != nil {
+		p.transitionCache.ResetPending()
+	}
 	return next
 }
 
