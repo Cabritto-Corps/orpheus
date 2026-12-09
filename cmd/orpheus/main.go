@@ -440,15 +440,11 @@ func runLibrespotTUI() (err error) {
 	logger := &librespot.LogrusAdapter{Log: logrus.NewEntry(log)}
 	log.SetReportCaller(false)
 
-	librespotCfg := librespot.DefaultConfig()
-	if cfg.DeviceName != "" {
-		librespotCfg.DeviceName = cfg.DeviceName
-	}
-	librespotCfg.AudioCacheEnabled = cfg.AudioCacheEnabled
-	librespotCfg.AudioCacheSizeMB = cfg.AudioCacheSizeMB
-	librespotCfg.AudioCacheDir = cfg.AudioCacheDir
-	if cfg.Crossfade && cfg.CrossfadeSeconds > 0 {
-		librespotCfg.CrossfadeSeconds = cfg.CrossfadeSeconds
+	var librespotCfg *librespot.Config
+	if cfgErr == nil {
+		librespotCfg = buildLibrespotConfig(cfg)
+	} else {
+		librespotCfg = librespot.DefaultConfig()
 	}
 
 	playbackStateCh := make(chan *librespot.PlaybackStateUpdate, 32)
@@ -523,6 +519,33 @@ func runLibrespotTUI() (err error) {
 		return err
 	}
 	return nil
+}
+
+func buildLibrespotConfig(cfg config.Config) *librespot.Config {
+	librespotCfg := librespot.DefaultConfig()
+	if cfg.DeviceName != "" {
+		librespotCfg.DeviceName = cfg.DeviceName
+	}
+	if cfg.AudioBitrate != 0 {
+		librespotCfg.Bitrate = cfg.AudioBitrate
+	}
+	if cfg.AudioBackend != "" {
+		librespotCfg.AudioBackend = cfg.AudioBackend
+	}
+	if cfg.AudioDevice != "" {
+		librespotCfg.AudioDevice = cfg.AudioDevice
+	}
+	librespotCfg.DisableAutoplay = cfg.DisableAutoplay
+	librespotCfg.NormalisationEnabled = cfg.AudioNormalisationEnabled
+	librespotCfg.NormalisationUseAlbumGain = cfg.AudioNormalisationUseAlbumGain
+	librespotCfg.NormalisationPregain = cfg.AudioNormalisationPregain
+	librespotCfg.AudioCacheEnabled = cfg.AudioCacheEnabled
+	librespotCfg.AudioCacheSizeMB = cfg.AudioCacheSizeMB
+	librespotCfg.AudioCacheDir = cfg.AudioCacheDir
+	if cfg.Crossfade && cfg.CrossfadeSeconds > 0 {
+		librespotCfg.CrossfadeSeconds = cfg.CrossfadeSeconds
+	}
+	return librespotCfg
 }
 
 func requiresSpotifyReauth(err error) bool {

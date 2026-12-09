@@ -14,6 +14,18 @@ type AppSettings struct {
 	Crossfade  *CrossfadeSettings  `json:"crossfade,omitempty"`
 	AudioCache *AudioCacheSettings `json:"audio_cache,omitempty"`
 	Images     *ImageStyleSettings `json:"images,omitempty"`
+	Audio      *AudioSettings      `json:"audio,omitempty"`
+}
+
+// AudioSettings holds config.json overrides for audio output and playback.
+type AudioSettings struct {
+	Bitrate                   *int     `json:"bitrate,omitempty"`
+	Backend                   *string  `json:"backend,omitempty"`
+	Device                    *string  `json:"device,omitempty"`
+	DisableAutoplay           *bool    `json:"disable_autoplay,omitempty"`
+	NormalisationEnabled      *bool    `json:"normalisation_enabled,omitempty"`
+	NormalisationUseAlbumGain *bool    `json:"normalisation_use_album_gain,omitempty"`
+	NormalisationPregain      *float64 `json:"normalisation_pregain,omitempty"`
 }
 
 const (
@@ -94,6 +106,7 @@ func ApplyAppSettings(cfg *Config, settings AppSettings) {
 			cfg.ImageStyle = style
 		}
 	}
+	applyAudioSettings(cfg, settings.Audio)
 }
 
 func LoadAppSettings(path string) AppSettings {
