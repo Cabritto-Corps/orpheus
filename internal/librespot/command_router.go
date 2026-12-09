@@ -444,6 +444,10 @@ func (p *AppPlayer) handleTUIPlaybackCommand(ctx context.Context, cmd TUICommand
 			return true, p.queueJumpAsync(cmd.QueueIndex, p.nextOpGen(), cmd.ReqToken)
 		}
 		return true, p.queueJump(ctx, cmd.QueueIndex)
+	case TUICommandQueueAdd:
+		return true, p.queueAdd(cmd)
+	case TUICommandQueueClear:
+		return true, p.queueClear(cmd)
 	default:
 		return false, nil
 	}

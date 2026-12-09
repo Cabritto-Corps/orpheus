@@ -34,7 +34,9 @@ type keyMap struct {
 	QueueUp       key.Binding
 	QueueDown     key.Binding
 	QueueJump     key.Binding
+	QueueAdd      key.Binding
 	QueueRemove   key.Binding
+	QueueClear    key.Binding
 	QueueMoveUp   key.Binding
 	QueueMoveDown key.Binding
 }
@@ -63,7 +65,9 @@ func newKeys() keyMap {
 		QueueUp:       key.NewBinding(key.WithKeys("up"), key.WithHelp("↑", "queue up")),
 		QueueDown:     key.NewBinding(key.WithKeys("down"), key.WithHelp("↓", "queue down")),
 		QueueJump:     key.NewBinding(key.WithKeys("enter", "return"), key.WithHelp("enter", "play from queue")),
+		QueueAdd:      key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "queue track")),
 		QueueRemove:   key.NewBinding(key.WithKeys("x", "d"), key.WithHelp("x", "remove from queue")),
+		QueueClear:    key.NewBinding(key.WithKeys("X"), key.WithHelp("X", "clear queue")),
 		QueueMoveUp:   key.NewBinding(key.WithKeys("["), key.WithHelp("[", "move queue entry up")),
 		QueueMoveDown: key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "move queue entry down")),
 		Settings:      key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "settings")),
@@ -108,7 +112,9 @@ var actionRegistry = []actionMeta{
 	{"queue_up", "Queue", "queue cursor up", "cursor up", func(k keyMap) key.Binding { return k.QueueUp }, func(m *keyMap, keys []string) { m.QueueUp = overrideBinding(m.QueueUp, keys) }},
 	{"queue_down", "Queue", "queue cursor down", "cursor down", func(k keyMap) key.Binding { return k.QueueDown }, func(m *keyMap, keys []string) { m.QueueDown = overrideBinding(m.QueueDown, keys) }},
 	{"queue_jump", "Queue", "play from queue row", "play from row", func(k keyMap) key.Binding { return k.QueueJump }, func(m *keyMap, keys []string) { m.QueueJump = overrideBinding(m.QueueJump, keys) }},
+	{"queue_add", "Queue", "queue track", "queue track", func(k keyMap) key.Binding { return k.QueueAdd }, func(m *keyMap, keys []string) { m.QueueAdd = overrideBinding(m.QueueAdd, keys) }},
 	{"queue_remove", "Queue", "remove queue row", "remove row", func(k keyMap) key.Binding { return k.QueueRemove }, func(m *keyMap, keys []string) { m.QueueRemove = overrideBinding(m.QueueRemove, keys) }},
+	{"queue_clear", "Queue", "clear pending queue", "clear queue", func(k keyMap) key.Binding { return k.QueueClear }, func(m *keyMap, keys []string) { m.QueueClear = overrideBinding(m.QueueClear, keys) }},
 	{"queue_move_up", "Queue", "move queue row up", "move row up", func(k keyMap) key.Binding { return k.QueueMoveUp }, func(m *keyMap, keys []string) { m.QueueMoveUp = overrideBinding(m.QueueMoveUp, keys) }},
 	{"queue_move_down", "Queue", "move queue row down", "move row down", func(k keyMap) key.Binding { return k.QueueMoveDown }, func(m *keyMap, keys []string) { m.QueueMoveDown = overrideBinding(m.QueueMoveDown, keys) }},
 }

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 
 	"charm.land/bubbles/v2/list"
@@ -67,6 +68,26 @@ func (m model) handleSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			s.err = nil
 			return m, m.searchCmd(s.requestID, s.query, 0)
 		}
+	case keyMatches(msg, k.QueueAdd):
+		item, ok := s.list.SelectedItem().(searchResultItem)
+		if !ok {
+			return m, nil
+		}
+		if item.result.Kind != "track" {
+			m.setPlaybackErr(errors.New("only tracks can be queued"), false)
+			return m, nil
+		}
+		uri := strings.TrimSpace(item.result.URI)
+		if uri == "" {
+			uri = spotifyTrackURI(item.result.ID)
+		}
+		return m, m.queueTrack(spotify.QueueItem{
+			ID:         uri,
+			Name:       item.result.Name,
+			Artist:     item.result.Owner,
+			DurationMS: item.result.DurationMS,
+			ImageURL:   item.result.ImageURL,
+		})
 	case keyMatches(msg, k.Select):
 		item, ok := s.list.SelectedItem().(searchResultItem)
 		if ok {

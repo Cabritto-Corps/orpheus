@@ -1757,3 +1757,142 @@ func TestRunUnplayableLastSlotOnPage0AdvancesToPage1WithoutFalseExhaustion(t *te
 		})
 	}
 }
+
+func TestRunQueueAddAndClearPreservePlayingQueuedHeadAndContextOrder(t *testing.T) {
+	u1, u2, u3, q1, q2 := makeTrackURI(1), makeTrackURI(2), makeTrackURI(3), makeTrackURI(91), makeTrackURI(92)
+	h := newRunHarness(t, []string{u1, u2, u3})
+	var connectPuts atomic.Int32
+	h.player.putConnectStateFn = func(context.Context, connectPutJob) error {
+		connectPuts.Add(1)
+		return nil
+	}
+	h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+		s, _ := newControllableTestStream(t, id.Uri(), 60_000)
+		return s, nil
+	}
+	h.start(t)
+
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandShuffle}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.ShuffleState
+	})
+
+	h.tuiCmdCh <- TUICommand{
+		Kind:     TUICommandQueueAdd,
+		URI:      q1,
+		ReqToken: 11,
+		Seed:     []PlaybackStateQueueEntry{{ID: q1, Name: "Queued One", Artist: "Artist A", DurationMS: 123000}},
+	}
+	h.tuiCmdCh <- TUICommand{
+		Kind:     TUICommandQueueAdd,
+		URI:      q1,
+		ReqToken: 12,
+		Seed:     []PlaybackStateQueueEntry{{ID: q1, Name: "Queued One", Artist: "Artist A", DurationMS: 123000}},
+	}
+	h.tuiCmdCh <- TUICommand{
+		Kind:     TUICommandQueueAdd,
+		URI:      q2,
+		ReqToken: 13,
+		Seed:     []PlaybackStateQueueEntry{{ID: q2, Name: "Queued Two", Artist: "Artist B", DurationMS: 145000}},
+	}
+
+	q1ID := golibrespot.NormalizeSpotifyId(q1)
+	q2ID := golibrespot.NormalizeSpotifyId(q2)
+	added := waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.QueueIncluded && len(u.Queue) >= 3 &&
+			u.Queue[0].Queued && u.Queue[0].ID == q1ID && u.Queue[0].Name == "Queued One" &&
+			u.Queue[1].Queued && u.Queue[1].ID == q1ID &&
+			u.Queue[2].Queued && u.Queue[2].ID == q2ID
+	})
+	if added.Queue[0].UID == "" || added.Queue[1].UID == "" || added.Queue[0].UID == added.Queue[1].UID {
+		t.Fatalf("duplicate queued URIs must retain distinct UIDs, got %+v", added.Queue[:2])
+	}
+
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandQueueReorder, QueueIndex: 1, QueueTargetIndex: 2}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.QueueIncluded && len(u.Queue) >= 3 && u.Queue[1].ID == q2ID && u.Queue[2].ID == q1ID
+	})
+
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandQueueJump, QueueIndex: 0}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == q1ID && u.QueueIncluded && len(u.Queue) >= 2 &&
+			u.Queue[0].Queued && u.Queue[0].ID == q2ID &&
+			u.Queue[1].Queued && u.Queue[1].ID == q1ID
+	})
+
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandQueueRemove, QueueIndex: 0}
+	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == q1ID && u.QueueIncluded && len(u.Queue) >= 2 &&
+			u.Queue[0].Queued && u.Queue[0].ID == q1ID && !u.Queue[1].Queued
+	})
+
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandQueueClear, ReqToken: 14}
+	cleared := waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		if !u.QueueIncluded || u.TrackID != q1ID || len(u.Queue) == 0 {
+			return false
+		}
+		for _, entry := range u.Queue {
+			if entry.Queued {
+				return false
+			}
+		}
+		return true
+	})
+	if !cleared.ShuffleState || !cleared.Playing {
+		t.Fatalf("clear queue must preserve active shuffle and playing queued head, got %+v", cleared)
+	}
+
+	putsBeforeEmptyClear := connectPuts.Load()
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandQueueClear, ReqToken: 15}
+	emptyHint := waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.ReqToken == 15 && u.Error != ""
+	})
+	if emptyHint.Error != "no queued tracks to clear" || emptyHint.TerminalError || emptyHint.StateGen == 0 || emptyHint.OpGen == 0 {
+		t.Fatalf("unexpected empty-clear update: %+v", emptyHint)
+	}
+	if connectPuts.Load() != putsBeforeEmptyClear {
+		t.Fatalf("empty queue clear triggered connect state PUT (%d -> %d)", putsBeforeEmptyClear, connectPuts.Load())
+	}
+
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandSkipNext}
+	nextCtx := waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID != "" && u.TrackID != q1ID && u.TrackID != q2ID && u.Playing
+	})
+	u1ID := golibrespot.NormalizeSpotifyId(u1)
+	u2ID := golibrespot.NormalizeSpotifyId(u2)
+	u3ID := golibrespot.NormalizeSpotifyId(u3)
+	if nextCtx.TrackID != u1ID && nextCtx.TrackID != u2ID && nextCtx.TrackID != u3ID {
+		t.Fatalf("skip after clear landed on unexpected track %q", nextCtx.TrackID)
+	}
+}
+
+func TestRunQueueAddWithoutActiveContextEmitsCorrelatedError(t *testing.T) {
+	u1 := makeTrackURI(7)
+	h := newRunHarness(t, nil)
+	h.player.state.tracks = nil
+	h.player.state.player.Track = nil
+	h.player.state.player.ContextUri = ""
+	h.start(t)
+
+	h.tuiCmdCh <- TUICommand{
+		Kind:     TUICommandQueueAdd,
+		URI:      u1,
+		ReqToken: 21,
+		Seed:     []PlaybackStateQueueEntry{{ID: u1, Name: "Track"}},
+	}
+	u := waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.ReqToken == 21 && u.Error != ""
+	})
+	if u.Error != "Start playback to queue a track" {
+		t.Fatalf("error = %q, want Start playback to queue a track", u.Error)
+	}
+	if u.StateGen == 0 || u.OpGen == 0 || u.TerminalError {
+		t.Fatalf("idle queue add error must be correlated non-terminal update, got %+v", u)
+	}
+	h.cancel()
+	h.player.Close()
+	<-h.player.runDone
+	if h.player.state.tracks != nil {
+		t.Fatal("idle queue add must not auto-start or populate a context")
+	}
+}

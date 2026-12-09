@@ -268,7 +268,7 @@ func (m model) trackPopupView() string {
 	}
 	var hint string
 	if m.ui.trackPopupItems != nil {
-		hint = m.styles.styleTrackPopupHint.Render(m.styles.hintLine([]key.Binding{m.ui.keys.Select, m.ui.keys.Filter, m.ui.keys.CloseModal}, modalW-modalContentInset))
+		hint = m.styles.styleTrackPopupHint.Render(m.styles.hintLine([]key.Binding{m.ui.keys.Select, withDesc(m.ui.keys.QueueAdd, "queue"), m.ui.keys.Filter, m.ui.keys.CloseModal}, modalW-modalContentInset))
 	}
 
 	return m.styles.modalFrame(m.ui.width, m.ui.height, title, hint, body, modalW, innerH)
