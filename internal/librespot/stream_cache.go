@@ -49,16 +49,21 @@ func (c *transitionCache) Take(id golibrespot.SpotifyId) *player.Stream {
 }
 
 func (c *transitionCache) TakeFresh(id golibrespot.SpotifyId, maxAge time.Duration) *player.Stream {
+	stream, _, _ := c.TakeFreshWithStagedAt(id, maxAge)
+	return stream
+}
+
+func (c *transitionCache) TakeFreshWithStagedAt(id golibrespot.SpotifyId, maxAge time.Duration) (*player.Stream, time.Time, bool) {
 	key := streamCacheKey(id)
 	c.mu.Lock()
 	if c.streams == nil {
 		c.mu.Unlock()
-		return nil
+		return nil, time.Time{}, false
 	}
 	entry, ok := c.streams[key]
 	if !ok {
 		c.mu.Unlock()
-		return nil
+		return nil, time.Time{}, false
 	}
 	delete(c.streams, key)
 	for i := range c.order {
@@ -70,9 +75,9 @@ func (c *transitionCache) TakeFresh(id golibrespot.SpotifyId, maxAge time.Durati
 	c.mu.Unlock()
 	if maxAge > 0 && !entry.stagedAt.IsZero() && time.Since(entry.stagedAt) > maxAge {
 		closeStreamAsync(entry.stream)
-		return nil
+		return nil, time.Time{}, false
 	}
-	return entry.stream
+	return entry.stream, entry.stagedAt, true
 }
 
 func (c *transitionCache) Put(id golibrespot.SpotifyId, stream *player.Stream) bool {
@@ -167,14 +172,26 @@ func (p *AppPlayer) takeTransitionCachedStream(id golibrespot.SpotifyId) *player
 }
 
 func (p *AppPlayer) takeFreshTransitionCachedStream(id golibrespot.SpotifyId) *player.Stream {
+	stream, _, _ := p.takeFreshTransitionCachedStreamWithStagedAt(id)
+	return stream
+}
+
+func (p *AppPlayer) takeFreshTransitionCachedStreamWithStagedAt(id golibrespot.SpotifyId) (*player.Stream, time.Time, bool) {
 	if p.transitionCache == nil {
-		return nil
+		return nil, time.Time{}, false
 	}
-	return p.transitionCache.TakeFresh(id, stagedStreamMaxAge)
+	return p.transitionCache.TakeFreshWithStagedAt(id, stagedStreamMaxAge)
 }
 
 func (p *AppPlayer) putTransitionCachedStream(id golibrespot.SpotifyId, stream *player.Stream) bool {
-	return p.transitionCache.Put(id, stream)
+	return p.putTransitionCachedStreamAt(id, stream, time.Now())
+}
+
+func (p *AppPlayer) putTransitionCachedStreamAt(id golibrespot.SpotifyId, stream *player.Stream, stagedAt time.Time) bool {
+	if p.transitionCache == nil {
+		return false
+	}
+	return p.transitionCache.PutAt(id, stream, stagedAt)
 }
 
 func (p *AppPlayer) clearTransitionStreamCache() {
