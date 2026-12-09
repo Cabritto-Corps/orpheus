@@ -15,7 +15,7 @@ func (p *AppPlayer) BuildPlaybackStateUpdate() *PlaybackStateUpdate {
 }
 
 func (p *AppPlayer) buildPlaybackStateUpdate(includeQueue bool) *PlaybackStateUpdate {
-	if p.state == nil || p.state.player == nil {
+	if p == nil || p.runtime == nil || p.state == nil || p.state.player == nil {
 		return nil
 	}
 	pos := golibrespot.TrackPosition(p.state.player, 0)
@@ -62,10 +62,20 @@ func (p *AppPlayer) buildPlaybackStateUpdate(includeQueue bool) *PlaybackStateUp
 			out.ArtistName = metadataValue(p.state.player.Track.Metadata, "artist_name", "artist", "artists", "show_name")
 			out.AlbumName = metadataValue(p.state.player.Track.Metadata, "album_title", "album_name", "album")
 		}
-		if out.TrackName == "" && trackID != "" {
+		if trackID != "" {
 			if cached := p.getCachedQueueMeta(trackID); cached != nil {
-				out.TrackName = cached.Name
-				out.ArtistName = cached.Artist
+				if out.TrackName == "" {
+					out.TrackName = cached.Name
+				}
+				if out.ArtistName == "" {
+					out.ArtistName = cached.Artist
+				}
+				if out.AlbumID == "" {
+					out.AlbumID = cached.AlbumID
+				}
+				if out.ArtistID == "" {
+					out.ArtistID = cached.ArtistID
+				}
 			}
 		}
 	}
@@ -84,6 +94,8 @@ func (p *AppPlayer) buildPlaybackStateUpdate(includeQueue bool) *PlaybackStateUp
 			}
 		}
 		out.AlbumName = t.AlbumName
+		out.AlbumID = t.AlbumID
+		out.ArtistID = t.ArtistID
 		out.DurationMS = int(durationMs)
 		out.ProgressMS = int(t.Position)
 		if t.AlbumCoverUrl != nil {
@@ -108,10 +120,11 @@ func providedTracksToQueueEntries(p *AppPlayer, tracks []*connectpb.ProvidedTrac
 	for _, t := range tracks {
 		id := golibrespot.NormalizeSpotifyId(t.Uri)
 		// Origin follows the fork's is_queued marker.
-		e := PlaybackStateQueueEntry{ID: id, Queued: t.Metadata["is_queued"] == "true"}
+		e := PlaybackStateQueueEntry{ID: id, UID: t.Uid, Queued: t.Metadata["is_queued"] == "true"}
 		if cached := p.getCachedQueueMeta(id); cached != nil {
 			e = *cached
-			// Re-read origin: the same ID can move between regions.
+			// Re-read origin and occurrence UID: the same ID can duplicate or move between regions.
+			e.UID = t.Uid
 			e.Queued = t.Metadata["is_queued"] == "true"
 			out = append(out, e)
 			continue

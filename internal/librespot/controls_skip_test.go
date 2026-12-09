@@ -121,19 +121,25 @@ func newSkipTestStream(t *testing.T, uri string, durationMs int32) (*player.Stre
 func newSkipTestPlayer(t *testing.T, pl *player.Player, uris []string) (*AppPlayer, <-chan *PlaybackStateUpdate) {
 	t.Helper()
 
-	tracksInCtx := make([]*connectpb.ContextTrack, 0, len(uris))
-	for _, uri := range uris {
-		tracksInCtx = append(tracksInCtx, &connectpb.ContextTrack{Uri: uri})
-	}
-	tl, err := tracks.NewTrackListFromContext(context.Background(), &golibrespot.NullLogger{}, nil, &connectpb.Context{
-		Uri:   "spotify:playlist:test",
-		Pages: []*connectpb.ContextPage{{Tracks: tracksInCtx}},
-	}, 0)
-	if err != nil {
-		t.Fatalf("new track list: %v", err)
+	var tl *tracks.List
+	if len(uris) > 0 {
+		tracksInCtx := make([]*connectpb.ContextTrack, 0, len(uris))
+		for _, uri := range uris {
+			tracksInCtx = append(tracksInCtx, &connectpb.ContextTrack{Uri: uri})
+		}
+		var err error
+		tl, err = tracks.NewTrackListFromContext(context.Background(), &golibrespot.NullLogger{}, nil, &connectpb.Context{
+			Uri:   "spotify:playlist:test",
+			Pages: []*connectpb.ContextPage{{Tracks: tracksInCtx}},
+		}, 0)
+		if err != nil {
+			t.Fatalf("new track list: %v", err)
+		}
 	}
 
 	updates := make(chan *PlaybackStateUpdate, 8)
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	t.Cleanup(baseCancel)
 	p := &AppPlayer{
 		runtime: &Runtime{
 			Log:             noopLogger{},
@@ -141,7 +147,8 @@ func newSkipTestPlayer(t *testing.T, pl *player.Player, uris []string) (*AppPlay
 			PlaybackStateCh: updates,
 		},
 		sess:                fakeSession{events: noopEventManager{}},
-		baseCtx:             context.Background(),
+		baseCtx:             baseCtx,
+		ownerCancel:         baseCancel,
 		player:              pl,
 		volumeUpdate:        make(chan float32, 1),
 		prefetchTimer:       time.NewTimer(time.Hour),
@@ -161,9 +168,11 @@ func newSkipTestPlayer(t *testing.T, pl *player.Player, uris []string) (*AppPlay
 		player: golibrespot.NewPlayerState(),
 		tracks: tl,
 	}
-	// A fresh track list has no current track until playback starts on it.
-	tl.GoStart(context.Background())
-	p.syncPlayerTrackState(tl, nil)
+	if tl != nil {
+		// A fresh track list has no current track until playback starts on it.
+		tl.GoStart(context.Background())
+		p.syncPlayerTrackState(tl, nil)
+	}
 	return p, updates
 }
 
@@ -173,7 +182,7 @@ func TestSeekCurrentContextTrackSelectsLoadedAutoplayItem(t *testing.T) {
 	p, _ := newSkipTestPlayer(t, nil, []string{first, second})
 	p.state.player.ContextUri = "spotify:station:test"
 
-	if !p.seekCurrentContextTrack(context.Background(), p.state.player.ContextUri, "2222222222222222222222") {
+	if !p.seekCurrentContextTrack(context.Background(), p.state.player.ContextUri, trackOccurrenceTarget{trackID: "2222222222222222222222"}) {
 		t.Fatal("expected loaded autoplay item to be selectable without resolving the station again")
 	}
 	if got := p.state.tracks.CurrentTrack().Uri; got != second {
@@ -186,7 +195,7 @@ func TestSeekCurrentContextTrackMissLeavesTrackListUsable(t *testing.T) {
 	p, _ := newSkipTestPlayer(t, nil, []string{first})
 	p.state.player.ContextUri = "spotify:station:test"
 
-	if p.seekCurrentContextTrack(context.Background(), p.state.player.ContextUri, "9999999999999999999999") {
+	if p.seekCurrentContextTrack(context.Background(), p.state.player.ContextUri, trackOccurrenceTarget{trackID: "9999999999999999999999"}) {
 		t.Fatal("unexpectedly found a track outside the active context")
 	}
 	if got := p.state.tracks.CurrentTrack().Uri; got != first {
@@ -394,4 +403,217 @@ func TestLoadCurrentTrackTakesStagedStreamWithStaleClock(t *testing.T) {
 	if p.primaryStream != staged {
 		t.Fatal("fresh start must take the staged stream, not cold-load")
 	}
+}
+
+func makeTrackURI(idx int) string {
+	return "spotify:track:500000000000000000" + string([]byte{
+		'0' + byte((idx/1000)%10),
+		'0' + byte((idx/100)%10),
+		'0' + byte((idx/10)%10),
+		'0' + byte(idx%10),
+	})
+}
+
+func TestAdvanceNextRepeatContextAllDeadStopsAfterOneCycle(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		uris    []string
+		shuffle bool
+	}{
+		{"single-track", []string{makeTrackURI(1)}, false},
+		{"multi-track", []string{makeTrackURI(1), makeTrackURI(2), makeTrackURI(3)}, false},
+		{"shuffled-multi-track", []string{makeTrackURI(1), makeTrackURI(2), makeTrackURI(3), makeTrackURI(4)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, updates := newSkipTestPlayer(t, newPipeBackedPlayer(t), tc.uris)
+			p.state.player.Options.RepeatingContext = true
+			if tc.shuffle {
+				if err := p.state.tracks.ToggleShuffle(context.Background(), true); err != nil {
+					t.Fatalf("toggle shuffle: %v", err)
+				}
+				p.state.player.Options.ShufflingContext = true
+			}
+			for _, uri := range tc.uris {
+				p.rememberDeadTrack(uri)
+			}
+			loadCalls := 0
+			p.newStreamFn = func(context.Context, golibrespot.SpotifyId, int64) (*player.Stream, error) {
+				loadCalls++
+				return nil, golibrespot.ErrMediaRestricted
+			}
+
+			done := make(chan struct{})
+			var hasNext bool
+			var err error
+			go func() {
+				hasNext, err = p.advanceNext(context.Background(), true, false)
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("repeat-context dead-track recovery spun instead of terminating")
+			}
+
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if hasNext {
+				t.Fatal("expected exhausted repeat context to return hasNext=false")
+			}
+			if loadCalls != 0 {
+				t.Fatalf("remembered dead tracks should not trigger real loads, got %d", loadCalls)
+			}
+			if p.state.player.IsPlaying || p.state.player.IsPaused || p.state.player.IsBuffering {
+				t.Fatalf("expected stopped transport, got playing=%t paused=%t buffering=%t",
+					p.state.player.IsPlaying, p.state.player.IsPaused, p.state.player.IsBuffering)
+			}
+			if !p.terminalErrActive {
+				t.Fatal("expected authoritative terminal error latch on exhaustion")
+			}
+			var errMsgs []string
+			for len(updates) > 0 {
+				if u := <-updates; u.Error != "" {
+					errMsgs = append(errMsgs, u.Error)
+				}
+			}
+			if len(errMsgs) != 1 {
+				t.Fatalf("expected exactly one stopped error push, got %d (%v)", len(errMsgs), errMsgs)
+			}
+		})
+	}
+}
+
+func TestAdvanceNextRepeatContextDuplicatesReachValidSuccessor(t *testing.T) {
+	dead := makeTrackURI(10)
+	live := makeTrackURI(20)
+	// Duplicate dead URIs before a valid successor must not trip cycle detection early.
+	uris := []string{makeTrackURI(1), dead, dead, live}
+	p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), uris)
+	p.state.player.Options.RepeatingContext = true
+
+	realLoads := 0
+	p.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+		realLoads++
+		if id.Uri() == dead {
+			return nil, golibrespot.ErrMediaRestricted
+		}
+		s, _ := newSkipTestStream(t, id.Uri(), 30_000)
+		return s, nil
+	}
+
+	hasNext, err := p.advanceNext(context.Background(), true, false)
+	if err != nil {
+		t.Fatalf("advanceNext: %v", err)
+	}
+	if !hasNext {
+		t.Fatal("expected to reach the live successor past duplicate dead URIs")
+	}
+	if got := p.currentTrackURI(); got != live {
+		t.Fatalf("landed on %q, want %q", got, live)
+	}
+	// First dead URI burned 1 real load, second occurrence was skipped via deadTracks, live track used 1 load.
+	if realLoads != 2 {
+		t.Fatalf("expected 2 real loads (1 dead + 1 live), got %d", realLoads)
+	}
+}
+
+func TestAdvanceNextDistinguishesPermanentAndTransientErrors(t *testing.T) {
+	t.Run("transient-not-remembered", func(t *testing.T) {
+		uris := []string{makeTrackURI(1), makeTrackURI(2), makeTrackURI(3)}
+		p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), uris)
+		p.state.player.Options.RepeatingContext = true
+		p.newStreamFn = func(context.Context, golibrespot.SpotifyId, int64) (*player.Stream, error) {
+			return nil, context.DeadlineExceeded
+		}
+		hasNext, err := p.advanceNext(context.Background(), true, false)
+		if err == nil {
+			t.Fatal("expected transient error to propagate")
+		}
+		if hasNext {
+			t.Fatal("expected hasNext=false on transient failure")
+		}
+		if p.isDeadTrack(uris[1]) {
+			t.Fatal("transient failure must never poison deadTracks")
+		}
+	})
+
+	t.Run("permanent-cap-stops", func(t *testing.T) {
+		uris := make([]string, 0, maxUnplayableRealLoads+3)
+		for i := range maxUnplayableRealLoads + 3 {
+			uris = append(uris, makeTrackURI(100+i))
+		}
+		p, updates := newSkipTestPlayer(t, newPipeBackedPlayer(t), uris)
+		p.state.player.Options.RepeatingContext = true
+		loads := 0
+		p.newStreamFn = func(context.Context, golibrespot.SpotifyId, int64) (*player.Stream, error) {
+			loads++
+			return nil, golibrespot.ErrNoSupportedFormats
+		}
+		hasNext, err := p.advanceNext(context.Background(), true, false)
+		if err != nil {
+			t.Fatalf("unexpected error on permanent exhaustion: %v", err)
+		}
+		if hasNext {
+			t.Fatal("expected hasNext=false at real-load cap")
+		}
+		if loads != maxUnplayableRealLoads {
+			t.Fatalf("expected %d real loads, got %d", maxUnplayableRealLoads, loads)
+		}
+		var sawErr bool
+		for len(updates) > 0 {
+			if u := <-updates; u.Error != "" {
+				sawErr = true
+			}
+		}
+		if !sawErr {
+			t.Fatal("expected authoritative stopped error after hitting real-load cap")
+		}
+	})
+}
+
+func TestAdvanceNextRespectsVisitBudgetAndCancellation(t *testing.T) {
+	t.Run("visit-budget", func(t *testing.T) {
+		uris := make([]string, 0, maxDeadTrackVisits+20)
+		dead := makeTrackURI(999)
+		uris = append(uris, makeTrackURI(1))
+		for range maxDeadTrackVisits + 19 {
+			uris = append(uris, dead)
+		}
+		p, updates := newSkipTestPlayer(t, newPipeBackedPlayer(t), uris)
+		p.state.player.Options.RepeatingContext = true
+		p.rememberDeadTrack(dead)
+
+		hasNext, err := p.advanceNext(context.Background(), true, false)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if hasNext {
+			t.Fatal("expected visit budget exhaustion to stop")
+		}
+		var sawErr bool
+		for len(updates) > 0 {
+			if u := <-updates; u.Error != "" {
+				sawErr = true
+			}
+		}
+		if !sawErr {
+			t.Fatal("expected authoritative stopped error on visit budget exhaustion")
+		}
+	})
+
+	t.Run("cancellation", func(t *testing.T) {
+		uris := []string{makeTrackURI(1), makeTrackURI(2), makeTrackURI(3)}
+		p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), uris)
+		p.state.player.Options.RepeatingContext = true
+		p.rememberDeadTrack(uris[1])
+		p.rememberDeadTrack(uris[2])
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := p.advanceNext(ctx, true, false)
+		if err != context.Canceled {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	})
 }

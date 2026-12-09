@@ -5,7 +5,7 @@ Orpheus ships 11 themes and lets you change almost everything it draws: colors, 
 Two ways to do it:
 
 - in the app: press `o`, then **Theme options**
-- editing `~/.config/orpheus/theme.json` yourself
+- editing `theme.json` yourself in the config directory: `$XDG_CONFIG_HOME/orpheus` (or `~/.config/orpheus`) on Linux, `~/Library/Application Support/orpheus` on macOS, or the directory selected by `ORPHEUS_CONFIG_DIR`
 
 The editor saves to the same file, so `theme.json` is always the source of truth. If you edit the file by hand, restart orpheus to see it.
 
@@ -39,7 +39,7 @@ Press `o` → **Theme options**. Every row cycles with `+`/`-` (or enter) and pr
 
 ## theme.json
 
-Location: `~/.config/orpheus/theme.json`. You can move it with `orpheus_theme_file` in your `.env` and set the preset name directly with `orpheus_theme`. See [configuration files](config.md) for the whole `.env` story.
+Location: `<config-dir>/theme.json`, where `<config-dir>` follows the Linux XDG or macOS application-support path unless `ORPHEUS_CONFIG_DIR` is set. You can move the file with `orpheus_theme_file` in your `.env` and set the preset name directly with `orpheus_theme`. See [configuration files](config.md) for paths and `.env` loading.
 
 The file only stores what you changed from the preset. Everything you leave out keeps following the preset, so your file stays short and survives preset improvements.
 

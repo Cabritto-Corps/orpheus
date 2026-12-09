@@ -90,7 +90,7 @@ func (m *model) requeueFront(action playbackInputKind, prevRetries int) tea.Cmd 
 	retries := prevRetries + 1
 	if retries >= maxRequeueRetries {
 		// A queued transport key must not die silently when the player stays busy.
-		m.transport.playbackErr = errors.New("command could not be sent — player busy")
+		m.setPlaybackErr(errors.New("command could not be sent — player busy"), false)
 		return nil
 	}
 	if len(m.transport.inputQueue) >= maxInputQueueSize {
@@ -148,8 +148,8 @@ func (m *model) executePlaybackInput(action playbackInputKind, retryCount int) t
 			if !m.trySendTransportSkip(librespot.TUICommandSkipNext) {
 				return m.requeueFront(action, retryCount)
 			}
-			m.applyOptimisticSkip(true)
 			m.beginTransportTransition()
+			m.applyOptimisticSkip(true)
 			return nil
 		}
 		return nil
@@ -158,8 +158,8 @@ func (m *model) executePlaybackInput(action playbackInputKind, retryCount int) t
 			if !m.trySendTransportSkip(librespot.TUICommandSkipPrev) {
 				return m.requeueFront(action, retryCount)
 			}
-			m.applyOptimisticSkip(false)
 			m.beginTransportTransition()
+			m.applyOptimisticSkip(false)
 			return nil
 		}
 		return nil

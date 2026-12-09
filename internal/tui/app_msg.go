@@ -65,7 +65,7 @@ func (m model) shouldEnsureAlbumImageLoad(prev, next *spotify.PlaybackStatus) bo
 	if url == "" {
 		return false
 	}
-	return m.ui.imgs != nil && m.ui.imgs.shouldQueuePriorityLoad(url)
+	return m.ui.imgs != nil && m.ui.imgs.shouldQueueLoadWithCooldown(url, imageFetchPriorityFailCooldown)
 }
 
 func (m model) needsImageURL(url string) bool {
@@ -87,12 +87,7 @@ func (m model) needsImageURL(url string) bool {
 	if m.ui.activeTab == tabRecents && strings.TrimSpace(selectedRecentImageURL(m.browse.recentsList)) == url {
 		return true
 	}
-	for _, pl := range m.visiblePlaylistItems() {
-		if pl.summary.ImageURL == url {
-			return true
-		}
-	}
-	for _, pl := range m.visibleAlbumItems() {
+	for _, pl := range m.visibleLibraryItems() {
 		if pl.summary.ImageURL == url {
 			return true
 		}
@@ -186,6 +181,24 @@ func (m model) handlePlaybackStateMsg(msg playbackStateMsg) (tea.Model, tea.Cmd)
 	if !m.acceptPlaybackStateSeq(msg.seq) {
 		return m, nil
 	}
+	prevStatus := m.transport.status
+	prevOpGen := uint64(0)
+	if prevStatus != nil {
+		prevOpGen = prevStatus.OpGen
+	}
+	incomingOpGen := msg.opGen
+	if incomingOpGen == 0 && msg.status != nil {
+		incomingOpGen = msg.status.OpGen
+	}
+	if incomingOpGen > 0 && prevOpGen > 0 && incomingOpGen < prevOpGen {
+		return m, nil
+	}
+	emittedAt := msg.emittedAt
+	if emittedAt.IsZero() && msg.status != nil {
+		emittedAt = msg.status.EmittedAt
+	}
+	lateForTransition := !emittedAt.IsZero() && m.transport.transition.Pending() && emittedAt.Before(m.transport.transition.StartedAt())
+
 	// Any accepted push — even an idle nil-status one — ends the sync bound.
 	m.transport.statePushSeen = true
 	queueMetaArmedNow := false
@@ -194,7 +207,6 @@ func (m model) handlePlaybackStateMsg(msg playbackStateMsg) (tea.Model, tea.Cmd)
 		queueMetaArmedNow = true
 	}
 	m.transport.queueMetaPending = msg.queueMetaPending
-	prevStatus := m.transport.status
 	prevQueueHead := queueHeadTrackID(m.transport.queue)
 	inVolSettle := m.transport.volDebouncePending >= 0 ||
 		(m.transport.volSentTarget >= 0 && time.Since(m.transport.volSentAt) < volSettleWindow)
@@ -266,10 +278,38 @@ func (m model) handlePlaybackStateMsg(msg playbackStateMsg) (tea.Model, tea.Cmd)
 		m.smoothApplyProgress(m.transport.status.ProgressMS)
 	}
 	m.advancePlayerCoverEpochIfNeeded(prevStatus, m.transport.status, prevQueueHead, queueHeadTrackID(m.transport.queue))
-	if !isFrozenHeartbeat(prevStatus, len(m.transport.queue), msg) {
-		m.transport.playbackErr = nil
+	if msg.err != nil {
+		terminal := msg.terminalErr || (msg.status != nil && msg.status.TerminalError)
+		m.setPlaybackErr(msg.err, terminal)
+		if m.transport.status != nil {
+			m.transport.status.TerminalError = m.transport.playbackErrTerminal
+		}
+		if !lateForTransition && m.transport.transition.Pending() {
+			m.transport.transition.Clear()
+			m.syncExecutorState()
+		}
+	} else {
+		prevTerminal := m.transport.playbackErrTerminal || (m.transport.playbackErr != nil && prevStatus != nil && prevStatus.TerminalError)
+		genuineRecovery := !prevTerminal ||
+			(incomingOpGen > 0 && incomingOpGen > prevOpGen) ||
+			(nextTrackID != "" && nextTrackID != prevTrackID) ||
+			(msg.status != nil && msg.status.Playing && (prevStatus == nil || !prevStatus.Playing))
+		if !isFrozenHeartbeat(prevStatus, len(m.transport.queue), msg) && genuineRecovery {
+			m.setPlaybackErr(nil, false)
+			if m.transport.status != nil {
+				m.transport.status.TerminalError = false
+			}
+		} else if prevTerminal && m.transport.playbackErr != nil && m.transport.status != nil {
+			m.transport.status.TerminalError = true
+		} else if m.transport.playbackErr == nil && m.transport.status != nil {
+			m.transport.status.TerminalError = false
+		}
+		// Keep stuck-transition check AFTER error reset so stuck errors survive,
+		// and never let a pre-transition late snapshot clear a newer transition.
+		if !lateForTransition {
+			m.maybeClearTransportTransition(m.transport.status)
+		}
 	}
-	m.maybeClearTransportTransition(m.transport.status)
 	m.fireOnSongChange(prevStatus, m.transport.status)
 	cmds := []tea.Cmd{}
 	if recentsCmd != nil {
@@ -317,51 +357,11 @@ func (m *model) loadVisiblePlaylistCoversCmd() tea.Cmd {
 		add(sel.summary.ImageURL)
 	}
 	add(selectedRecentImageURL(m.browse.recentsList))
-	for _, pl := range m.visiblePlaylistItems() {
+	for _, pl := range m.visibleLibraryItems() {
 		add(pl.summary.ImageURL)
 	}
-	for _, pl := range m.visibleAlbumItems() {
-		add(pl.summary.ImageURL)
-	}
-	songItems := m.browse.recentsList.Items()
-	if m.browse.recentsList.FilterState() == list.Unfiltered && len(songItems) > 0 {
-		center := min(max(m.browse.recentsList.GlobalIndex(), 0), len(songItems)-1)
-		half := coverPreloadWindow / 2
-		start := max(0, center-half)
-		end := min(len(songItems), center+half+1)
-		for _, item := range songItems[start:end] {
-			if track, ok := item.(trackItem); ok {
-				add(track.item.ImageURL)
-			}
-		}
-	}
-	items := m.browse.playlistList.Items()
-	if m.browse.playlistList.FilterState() == list.Unfiltered && len(items) > 0 {
-		center := min(max(m.browse.playlistList.GlobalIndex(), 0), len(items)-1)
-		half := coverPreloadWindow / 2
-		start := max(0, center-half)
-		end := min(len(items), center+half+1)
-		for _, item := range items[start:end] {
-			pl, ok := item.(playlistItem)
-			if !ok {
-				continue
-			}
-			add(pl.summary.ImageURL)
-		}
-	}
-	albumItems := m.browse.albumList.Items()
-	if m.browse.albumList.FilterState() == list.Unfiltered && len(albumItems) > 0 {
-		center := min(max(m.browse.albumList.GlobalIndex(), 0), len(albumItems)-1)
-		half := coverPreloadWindow / 2
-		start := max(0, center-half)
-		end := min(len(albumItems), center+half+1)
-		for _, item := range albumItems[start:end] {
-			pl, ok := item.(playlistItem)
-			if !ok {
-				continue
-			}
-			add(pl.summary.ImageURL)
-		}
+	for _, library := range []list.Model{m.browse.recentsList, m.browse.playlistList, m.browse.albumList} {
+		appendPreloadWindowURLs(library, add)
 	}
 
 	// A prune must not touch the playing queue: a browse refresh would
@@ -380,7 +380,7 @@ func (m *model) loadVisiblePlaylistCoversCmd() tea.Cmd {
 	}
 	m.ui.cover.pruneExcept(keep)
 	for _, u := range urls {
-		if !m.ui.imgs.shouldQueueLoad(u) {
+		if !m.ui.imgs.shouldQueueLoadWithCooldown(u, imageFetchFailCooldown) {
 			continue
 		}
 		m.enqueueCoverURL(u)
@@ -406,7 +406,7 @@ func (m *model) loadLibraryCoversCmd(limit int) tea.Cmd {
 		if _, ok := seen[url]; ok {
 			return
 		}
-		if !m.ui.imgs.shouldQueueLoad(url) {
+		if !m.ui.imgs.shouldQueueLoadWithCooldown(url, imageFetchFailCooldown) {
 			return
 		}
 		seen[url] = struct{}{}
@@ -414,25 +414,15 @@ func (m *model) loadLibraryCoversCmd(limit int) tea.Cmd {
 		added++
 	}
 
-	for _, item := range m.browse.playlistList.Items() {
-		if limit > 0 && added >= limit {
-			break
+	for _, library := range []list.Model{m.browse.playlistList, m.browse.albumList} {
+		for _, item := range library.Items() {
+			if limit > 0 && added >= limit {
+				break
+			}
+			if context, ok := item.(playlistItem); ok {
+				add(context.summary.ImageURL)
+			}
 		}
-		pl, ok := item.(playlistItem)
-		if !ok {
-			continue
-		}
-		add(pl.summary.ImageURL)
-	}
-	for _, item := range m.browse.albumList.Items() {
-		if limit > 0 && added >= limit {
-			break
-		}
-		al, ok := item.(playlistItem)
-		if !ok {
-			continue
-		}
-		add(al.summary.ImageURL)
 	}
 
 	// Drain one batch so the first cover renders while the chained drain continues.
@@ -442,17 +432,17 @@ func (m *model) loadLibraryCoversCmd(limit int) tea.Cmd {
 	return m.drainCoverQueueCmd(added)
 }
 
-func (m model) visiblePlaylistItems() []playlistItem {
-	visible := m.browse.playlistList.VisibleItems()
+func visibleContextItems(library list.Model) []playlistItem {
+	visible := library.VisibleItems()
 	if len(visible) == 0 {
 		return nil
 	}
 
-	perPage := m.browse.playlistList.Paginator.PerPage
+	perPage := library.Paginator.PerPage
 	if perPage <= 0 {
 		perPage = len(visible)
 	}
-	start := m.browse.playlistList.Paginator.Page * perPage
+	start := library.Paginator.Page * perPage
 	if start < 0 || start >= len(visible) {
 		return nil
 	}
@@ -469,31 +459,28 @@ func (m model) visiblePlaylistItems() []playlistItem {
 	return out
 }
 
-func (m model) visibleAlbumItems() []playlistItem {
-	visible := m.browse.albumList.VisibleItems()
-	if len(visible) == 0 {
-		return nil
-	}
+func (m model) visibleLibraryItems() []playlistItem {
+	items := visibleContextItems(m.browse.playlistList)
+	return append(items, visibleContextItems(m.browse.albumList)...)
+}
 
-	perPage := m.browse.albumList.Paginator.PerPage
-	if perPage <= 0 {
-		perPage = len(visible)
+func appendPreloadWindowURLs(library list.Model, add func(string)) {
+	items := library.Items()
+	if library.FilterState() != list.Unfiltered || len(items) == 0 {
+		return
 	}
-	start := m.browse.albumList.Paginator.Page * perPage
-	if start < 0 || start >= len(visible) {
-		return nil
-	}
-	end := min(len(visible), start+perPage)
-
-	out := make([]playlistItem, 0, end-start)
-	for _, item := range visible[start:end] {
-		pl, ok := item.(playlistItem)
-		if !ok {
-			continue
+	center := min(max(library.GlobalIndex(), 0), len(items)-1)
+	half := coverPreloadWindow / 2
+	start := max(0, center-half)
+	end := min(len(items), center+half+1)
+	for _, item := range items[start:end] {
+		switch item := item.(type) {
+		case trackItem:
+			add(item.item.ImageURL)
+		case playlistItem:
+			add(item.summary.ImageURL)
 		}
-		out = append(out, pl)
 	}
-	return out
 }
 
 func (m model) resolveCatalog() spotify.PlaylistCatalog {

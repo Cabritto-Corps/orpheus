@@ -1,12 +1,11 @@
 package tui
 
 import (
+	"errors"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
-	golibrespot "github.com/elxgy/go-librespot"
 
 	"orpheus/internal/librespot"
 	"orpheus/internal/spotify"
@@ -19,34 +18,52 @@ func (m model) handleSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := m.ui.keys
 	if s.input.Focused() {
 		switch {
-		case keyMatches(msg, k.Tab):
-			s.input.Blur()
-			m.ui.activeTab = tabPlayer
-			return m, tea.Batch(m.loadVisiblePlaylistCoversCmd(), m.kittyOverlayCmd())
-		case keyMatches(msg, k.CloseModal):
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.Tab):
+			return m.switchToTab(tabPlayer)
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.TabPrev):
+			return m.switchToTab(tabRecents)
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.Tab1):
+			return m.switchToTab(tabPlaylists)
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.Tab2):
+			return m.switchToTab(tabAlbums)
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.Tab3):
+			return m.switchToTab(tabRecents)
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.Tab4):
+			return m, nil
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.Tab5):
+			return m.switchToTab(tabPlayer)
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.JumpContext):
+			if _, ok := s.list.SelectedItem().(searchResultItem); ok {
+				s.input.Blur()
+				return m.jumpToContext()
+			}
+			return m, nil
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.CloseModal):
 			s.input.Blur()
 			return m, nil
-		case keyMatches(msg, k.Select):
+		case !isPrintableKeyPress(msg) && keyMatches(msg, k.Select):
 			if item, ok := s.list.SelectedItem().(searchResultItem); ok {
 				return m.selectSearchResult(item.result)
 			}
 			return m, nil
-		case msg.Code == tea.KeyUp || keyMatches(msg, k.QueueUp), msg.Code == tea.KeyDown || keyMatches(msg, k.QueueDown):
-			if msg.Code == tea.KeyUp || keyMatches(msg, k.QueueUp) {
-				return m.moveSearchSelection(-1)
-			}
+		case msg.Code == tea.KeyUp || (!isPrintableKeyPress(msg) && keyMatches(msg, k.QueueUp)):
+			return m.moveSearchSelection(-1)
+		case msg.Code == tea.KeyDown || (!isPrintableKeyPress(msg) && keyMatches(msg, k.QueueDown)):
 			return m.moveSearchSelection(1)
-		case msg.Code == tea.KeyPgUp, msg.Code == tea.KeyPgDown:
+		case msg.Code == tea.KeyPgUp:
 			perPage := s.list.Paginator.PerPage
 			if perPage <= 0 {
 				perPage = 10
 			}
-			if msg.Code == tea.KeyPgUp {
-				return m.pageSearchSelection(-perPage)
+			return m.pageSearchSelection(-perPage)
+		case msg.Code == tea.KeyPgDown:
+			perPage := s.list.Paginator.PerPage
+			if perPage <= 0 {
+				perPage = 10
 			}
 			return m.pageSearchSelection(perPage)
 		}
-		oldQuery := s.input.Value()
+		oldQuery := strings.TrimSpace(s.input.Value())
 		var cmd tea.Cmd
 		s.input, cmd = s.input.Update(msg)
 		if query := strings.TrimSpace(s.input.Value()); query != oldQuery {
@@ -59,9 +76,6 @@ func (m model) handleSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case keyMatches(msg, k.Filter):
 		return m, s.input.Focus()
-	case keyMatches(msg, k.CloseModal):
-		s.input.Blur()
-		return m, nil
 	case keyMatches(msg, k.Refresh):
 		if s.query != "" {
 			s.requestID++
@@ -70,6 +84,30 @@ func (m model) handleSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			s.err = nil
 			return m, m.searchCmd(s.requestID, s.query, 0)
 		}
+	case keyMatches(msg, k.QueueAdd):
+		item, ok := s.list.SelectedItem().(searchResultItem)
+		if !ok {
+			return m, nil
+		}
+		if item.result.Kind != "track" {
+			m.setPlaybackErr(errors.New("only tracks can be queued"), false)
+			return m, nil
+		}
+		uri := strings.TrimSpace(item.result.URI)
+		if uri == "" {
+			uri = spotifyTrackURI(item.result.ID)
+		}
+		return m, m.queueTrack(spotify.QueueItem{
+			ID:         uri,
+			Name:       item.result.Name,
+			Artist:     item.result.Owner,
+			AlbumID:    item.result.AlbumID,
+			ArtistID:   item.result.ArtistID,
+			DurationMS: item.result.DurationMS,
+			ImageURL:   item.result.ImageURL,
+		})
+	case keyMatches(msg, k.JumpContext):
+		return m.jumpToContext()
 	case keyMatches(msg, k.Select):
 		item, ok := s.list.SelectedItem().(searchResultItem)
 		if ok {
@@ -125,6 +163,10 @@ func (m model) pageSearchSelection(delta int) (tea.Model, tea.Cmd) {
 
 func (m model) setSearchQuery(query string) (model, tea.Cmd) {
 	s := &m.browse.search
+	query = strings.TrimSpace(query)
+	if query == s.query {
+		return m, nil
+	}
 	s.query = query
 	s.requestID++
 	s.offset = 0
@@ -211,54 +253,21 @@ func (m model) selectSearchResult(result spotify.SearchResultItem) (tea.Model, t
 			TrackCount: result.TrackCount, ImageURL: result.ImageURL,
 		}})
 	}
-	next, cmd := m.playSingleTrack(result.URI, result.ImageURL, []librespot.PlaybackStateQueueEntry{
-		{ID: result.ID, Name: result.Name, Artist: result.Owner, DurationMS: result.DurationMS, ImageURL: result.ImageURL},
+	next, cmd := m.playSingleTrack(tabSearch, result.URI, result.ImageURL, []librespot.PlaybackStateQueueEntry{
+		{ID: result.ID, Name: result.Name, Artist: result.Owner, AlbumID: result.AlbumID, ArtistID: result.ArtistID, DurationMS: result.DurationMS, ImageURL: result.ImageURL},
 	})
 	played := next.(model)
-	// Keep the search results available after playing a song. Arrows browse;
-	// Enter plays another result. Album contexts and artist stations open Player.
-	played.ui.activeTab = tabSearch
 	return played, tea.Batch(cmd, played.kittyOverlayCmd())
 }
 
 func (m model) playArtistStation(result spotify.SearchResultItem) (tea.Model, tea.Cmd) {
-	m.ui.activeTab = tabPlayer
-	m.transport.playbackErr = nil
-	m.freezeSessionTrack(m.transport.status)
-	if m.transport.status != nil {
-		m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(m.transport.status.TrackID)
-		m.transport.pendingContextFromAt = time.Now()
-	}
-	m.transport.queue = nil
-	m.transport.queueHasMore = false
-	m.transport.stableQueueLen = 0
-	if m.transport.status != nil {
-		m.transport.status.ProgressMS = 0
-		m.transport.status.DurationMS = 0
-	}
-	m.transport.interpolationSyncAt = time.Time{}
-	m.transport.interpolationProgressMS = 0
-	m.beginTransportTransition()
+	m.preparePlaybackTransition(tabPlayer)
 	cmd := librespot.TUICommand{Kind: librespot.TUICommandPlayStation, URI: result.URI}
 	return m, tea.Batch(m.sendTUICommandOrRetry(cmd), m.loadImageCmd(result.ImageURL, true))
 }
 
-func (m model) playSingleTrack(uri, imageURL string, seeds []librespot.PlaybackStateQueueEntry) (tea.Model, tea.Cmd) {
-	m.ui.activeTab = tabPlayer
-	m.transport.playbackErr = nil
-	m.freezeSessionTrack(m.transport.status)
-	if m.transport.status != nil {
-		m.transport.pendingContextFrom = golibrespot.NormalizeSpotifyId(m.transport.status.TrackID)
-		m.transport.pendingContextFromAt = time.Now()
-		m.transport.status.ProgressMS = 0
-		m.transport.status.DurationMS = 0
-	}
-	m.transport.queue = nil
-	m.transport.queueHasMore = false
-	m.transport.stableQueueLen = 0
-	m.transport.interpolationSyncAt = time.Time{}
-	m.transport.interpolationProgressMS = 0
-	m.beginTransportTransition()
+func (m model) playSingleTrack(targetTab tab, uri, imageURL string, seeds []librespot.PlaybackStateQueueEntry) (tea.Model, tea.Cmd) {
+	m.preparePlaybackTransition(targetTab)
 	cmd := librespot.TUICommand{Kind: librespot.TUICommandPlayTrack, URI: uri, Seed: seeds}
 	return m, tea.Batch(m.sendTUICommandOrRetry(cmd), m.loadImageCmd(imageURL, true))
 }

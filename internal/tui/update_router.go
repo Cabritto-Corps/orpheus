@@ -11,11 +11,29 @@ import (
 // Mirror live modal state onto the overlay slot: cmd closures check it at
 // delivery time, dropping emissions stale since a modal opened.
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	previousModal := m.modalKind()
+	previousTab := m.ui.activeTab
+	previousWidth, previousHeight := m.ui.width, m.ui.height
+	previousStartupHold := m.startupPending()
+	previousLayout := m.bodyLayout()
 	nm, cmd := m.update(msg)
 	if mm, ok := nm.(model); ok {
+		if _, isJump := msg.(contextJumpMsg); !isJump && (previousModal != mm.modalKind() || previousTab != mm.ui.activeTab) {
+			mm.ui.contextJumpReqToken++
+		}
+		layoutChanged := previousLayout != mm.bodyLayout()
+		if layoutChanged {
+			mm.syncBodySizes()
+		}
 		if mm.ui.imgs != nil {
 			mm.ui.imgs.setOverlaySuppressed(mm.modalKind() != modalNone)
+			if previousModal != mm.modalKind() || previousTab != mm.ui.activeTab ||
+				previousWidth != mm.ui.width || previousHeight != mm.ui.height ||
+				previousStartupHold != mm.startupPending() || layoutChanged {
+				cmd = tea.Batch(cmd, mm.kittyOverlayCmd())
+			}
 		}
+		nm = mm
 	}
 	return nm, cmd
 }
@@ -27,7 +45,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.ColorProfileMsg:
 		// Construction seeds this too, so tests and the runtime agree.
 		m.styles.colorProfile = msg.Profile
-		return m, nil
+		return m, m.kittyOverlayCmd()
 	case tickMsg:
 		return m.handleTickMsg()
 	case playbackStateMsg:
@@ -39,7 +57,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ui.authLoginOpen = msg.url != ""
 		m.ui.authLoginNotice = ""
 		m.ui.authLoginPlayback = true
-		return m, nil
+		return m, m.kittyOverlayCmd()
 	case clientIDSavedMsg:
 		m.ui.clientIDSaving = false
 		if msg.err != nil {
@@ -47,6 +65,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.ui.clientIDComplete = true
+		m.ui.clientIDEditing = false
 		m.ui.config.SpotifyClientID = strings.TrimSpace(m.ui.clientIDInput)
 		m.ui.clientIDNotice = "Client ID saved. Continuing to Spotify sign-in…"
 		if m.ui.authLoginOnly {
@@ -83,6 +102,13 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.ui.clientIDNotice = "Dashboard link copied to clipboard."
 		}
 		return m, nil
+	case clientIDRedirectCopyMsg:
+		if msg.err != nil {
+			m.ui.clientIDNotice = "Could not copy the Redirect URI: " + msg.err.Error()
+		} else {
+			m.ui.clientIDNotice = "Redirect URI copied to clipboard."
+		}
+		return m, nil
 	case clientIDGuideBrowserMsg:
 		if msg.err != nil {
 			m.ui.clientIDNotice = "Could not open the setup guide: " + msg.err.Error()
@@ -91,9 +117,12 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case clientIDPasteMsg:
+		if !m.ui.clientIDSetupOpen || !m.ui.clientIDEditing {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.ui.clientIDNotice = "Clipboard access unavailable. Use your terminal's paste command instead."
-		} else if m.ui.clientIDEditing {
+		} else {
 			m.ui.clientIDInput += cleanClientIDPaste(msg.text)
 			m.ui.clientIDNotice = ""
 		}
@@ -113,10 +142,12 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case connectionLostMsg:
-		m.transport.playbackErr = msg.err
+		m.setPlaybackErr(msg.err, true)
 		return m, nil
 	case playlistsMsg:
 		return m.handlePlaylistsMsg(msg)
+	case revealGraceMsg, queueMetaRevealMsg:
+		return m, m.kittyOverlayCmd()
 	case recentsLibraryMsg:
 		return m.handleRecentsLibraryMsg(msg)
 	case navDebounceMsg:
@@ -147,6 +178,8 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleTrackPopupItemsMsg(msg)
 	case artistTracksMsg:
 		return m.handleArtistTracksMsg(msg)
+	case contextJumpMsg:
+		return m.handleContextJumpMsg(msg)
 	case list.FilterMatchesMsg:
 		return m.handleFilterMatchesMsg(msg)
 	case tea.KeyPressMsg:
@@ -155,12 +188,34 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.ui.clientIDSetupOpen && m.ui.clientIDEditing {
 			m.ui.clientIDInput += cleanClientIDPaste(msg.Content)
 			m.ui.clientIDNotice = ""
+			return m, nil
+		}
+		if m.modalKind() == modalTrackPopup {
+			if m.ui.trackPopupList.FilterState() == list.Filtering {
+				var cmd tea.Cmd
+				m.ui.trackPopupList, cmd = m.ui.trackPopupList.Update(msg)
+				return m, cmd
+			}
+			return m, nil
+		}
+		if m.modalKind() != modalNone {
+			return m, nil
 		}
 		if m.ui.activeTab == tabSearch && m.browse.search.input.Focused() {
-			previous := m.browse.search.input.Value()
-			m.browse.search.input, _ = m.browse.search.input.Update(msg)
+			previous := strings.TrimSpace(m.browse.search.input.Value())
+			var cmd tea.Cmd
+			m.browse.search.input, cmd = m.browse.search.input.Update(msg)
 			if query := strings.TrimSpace(m.browse.search.input.Value()); query != previous {
-				return m.setSearchQuery(query)
+				next, searchCmd := m.setSearchQuery(query)
+				return next, tea.Batch(cmd, searchCmd)
+			}
+			return m, cmd
+		}
+		for _, l := range m.filterableLists() {
+			if l.FilterState() == list.Filtering {
+				var cmd tea.Cmd
+				*l, cmd = l.Update(msg)
+				return m, cmd
 			}
 		}
 		return m, nil
@@ -178,7 +233,7 @@ func (m model) handlePlayerBackendMsg(msg playerBackendMsg) (tea.Model, tea.Cmd)
 		// The failure must survive as the startup error, and the gate must
 		// resolve now or it hides behind a connecting placeholder forever.
 		m.browse.librarySettled = true
-		m.transport.playbackErr = msg.err
+		m.setPlaybackErr(msg.err, true)
 		// A pending playback auth URL cannot be completed once the backend
 		// connector has failed. Close its modal and show the actual failure in
 		// the library panel instead of trapping the user on a stale login.
@@ -202,6 +257,7 @@ func (m model) handlePlayerBackendMsg(msg playerBackendMsg) (tea.Model, tea.Cmd)
 		m.transport.revealGraceEnd = time.Now().Add(firstStateGrace)
 		return m, tea.Batch(
 			m.loadPlaylistsCmd(),
+			m.kittyOverlayCmd(),
 			tea.Tick(firstStateGrace, func(time.Time) tea.Msg { return revealGraceMsg{} }),
 		)
 	}

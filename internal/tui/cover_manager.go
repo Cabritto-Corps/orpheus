@@ -233,13 +233,13 @@ func (m *model) drainCoverQueueCmd(limit int) tea.Cmd {
 	urls := make([]string, 0, limit)
 	if m.transport.status != nil {
 		playerURL := strings.TrimSpace(m.transport.status.AlbumImageURL)
-		if playerURL != "" && m.ui.cover.removeFromQueue(playerURL) && m.ui.imgs.shouldQueueLoad(playerURL) {
+		if playerURL != "" && m.ui.cover.removeFromQueue(playerURL) && m.ui.imgs.shouldQueueLoadWithCooldown(playerURL, imageFetchFailCooldown) {
 			urls = append(urls, playerURL)
 		}
 	}
 	for m.ui.cover.queue.Len() > 0 && len(urls) < limit {
 		url, _ := m.ui.cover.popURL()
-		if !m.ui.imgs.shouldQueueLoad(url) {
+		if !m.ui.imgs.shouldQueueLoadWithCooldown(url, imageFetchFailCooldown) {
 			continue
 		}
 		urls = append(urls, url)
@@ -299,7 +299,7 @@ func (m *model) sweepQueueCoversCmd() tea.Cmd {
 		if url == "" || url == current {
 			continue
 		}
-		if !m.ui.imgs.shouldQueueLoad(url) {
+		if !m.ui.imgs.shouldQueueLoadWithCooldown(url, imageFetchFailCooldown) {
 			continue
 		}
 		if m.ui.cover.enqueueURL(url) {
@@ -391,56 +391,38 @@ func (m *model) applyResolvedContextImageURL(kind, id, imageURL string) bool {
 	if kind == "" || id == "" || imageURL == "" {
 		return false
 	}
-	updated := false
+	var library *list.Model
 	switch kind {
 	case spotify.ContextKindPlaylist:
-		items := m.browse.playlistList.Items()
-		prevIndex := m.browse.playlistList.GlobalIndex()
-		for i, item := range items {
-			pl, ok := item.(playlistItem)
-			if !ok || pl.summary.ID != id {
-				continue
-			}
-			if strings.TrimSpace(pl.summary.ImageURL) == imageURL {
-				return false
-			}
-			pl.summary.ImageURL = imageURL
-			items[i] = pl
-			updated = true
-			break
-		}
-		if updated {
-			if m.browse.playlistList.FilterState() == list.Unfiltered {
-				m.browse.playlistList.SetItems(items)
-				if len(items) > 0 {
-					m.browse.playlistList.Select(min(max(prevIndex, 0), len(items)-1))
-				}
-			}
-		}
+		library = &m.browse.playlistList
 	case spotify.ContextKindAlbum:
-		items := m.browse.albumList.Items()
-		prevIndex := m.browse.albumList.GlobalIndex()
-		for i, item := range items {
-			al, ok := item.(playlistItem)
-			if !ok || al.summary.ID != id {
-				continue
-			}
-			if strings.TrimSpace(al.summary.ImageURL) == imageURL {
-				return false
-			}
-			al.summary.ImageURL = imageURL
-			items[i] = al
-			updated = true
-			break
-		}
-		if updated {
-			if m.browse.albumList.FilterState() == list.Unfiltered {
-				m.browse.albumList.SetItems(items)
-				if len(items) > 0 {
-					m.browse.albumList.Select(min(max(prevIndex, 0), len(items)-1))
-				}
-			}
-		}
+		library = &m.browse.albumList
+	default:
+		return false
 	}
-	return updated
+	return applyContextImageURL(library, id, imageURL)
+}
+
+func applyContextImageURL(library *list.Model, id, imageURL string) bool {
+	items := library.Items()
+	for i, item := range items {
+		context, ok := item.(playlistItem)
+		if !ok || context.summary.ID != id {
+			continue
+		}
+		if strings.TrimSpace(context.summary.ImageURL) == imageURL {
+			return false
+		}
+		context.summary.ImageURL = imageURL
+		items[i] = context
+		if library.FilterState() == list.Unfiltered {
+			index := library.GlobalIndex()
+			library.SetItems(items)
+			if len(items) > 0 {
+				library.Select(min(max(index, 0), len(items)-1))
+			}
+		}
+		return true
+	}
+	return false
 }

@@ -394,3 +394,30 @@ func TestCollectArtistTracksErrorsWhenEmpty(t *testing.T) {
 		t.Fatal("expected error for nil catalog")
 	}
 }
+
+func TestGetTrackAndAlbumContextAndRecentIDs(t *testing.T) {
+	s := &Service{itemsHTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/tracks/t1":
+			return httpJSONResponse(http.StatusOK, `{"id":"t1","name":"Song","artists":[{"id":"ar1","name":"Artist"}],"album":{"id":"al1","name":"Record","images":[{"url":"img"}]}}`), nil
+		case "/v1/albums/al1":
+			return httpJSONResponse(http.StatusOK, `{"id":"al1","name":"Record","artists":[{"id":"ar1","name":"Artist"}],"images":[{"url":"alb-img"}]}`), nil
+		case "/v1/me/player/recently-played":
+			return httpJSONResponse(http.StatusOK, `{"items":[{"track":{"id":"t2","name":"Recent","duration_ms":1000,"artists":[{"id":"ar2","name":"A2"}],"album":{"id":"al2","name":"RecAlb"}}}]}`), nil
+		default:
+			return httpJSONResponse(http.StatusNotFound, `{}`), nil
+		}
+	})}}
+	ti, err := s.GetTrackContext(context.Background(), "t1")
+	if err != nil || ti.AlbumID != "al1" || ti.ArtistID != "ar1" {
+		t.Fatalf("GetTrackContext = (%+v, %v)", ti, err)
+	}
+	ai, err := s.GetAlbumContext(context.Background(), "al1")
+	if err != nil || ai.ArtistID != "ar1" || ai.ImageURL != "alb-img" {
+		t.Fatalf("GetAlbumContext = (%+v, %v)", ai, err)
+	}
+	rec, err := s.ListRecentlyPlayedTracks(context.Background(), 10)
+	if err != nil || len(rec) != 1 || rec[0].AlbumID != "al2" || rec[0].ArtistID != "ar2" {
+		t.Fatalf("ListRecentlyPlayedTracks = (%+v, %v)", rec, err)
+	}
+}

@@ -165,6 +165,7 @@ func TestManagedRenderedFallsBackToHalfBlockWithoutKitty(t *testing.T) {
 
 func TestSettingsImageStyleCyclePersistsAndApplies(t *testing.T) {
 	t.Setenv("ORPHEUS_IMAGE_PROTOCOL", "")
+	t.Setenv("NO_COLOR", "")
 	t.Setenv("KITTY_WINDOW_ID", "1")
 	t.Setenv("TERM_PROGRAM", "")
 	t.Setenv("TERM", "xterm-256color")
@@ -240,6 +241,7 @@ func TestApplyImageStyleClearsKittyStateAndRecovery(t *testing.T) {
 	if emit, _, _ := m.ui.imgs.commitOverlayIntent(overlayIntent{url: key.url}); !emit {
 		t.Fatal("expected initial overlay commit to emit")
 	}
+	m.ui.imgs.markOverlayRendered(m.ui.imgs.overlay.shownID)
 	m.ui.cover.kittyFellBack = true
 	m.ui.cover.kittyRecoveryStreak = 3
 	m.ui.cover.playerCoverFailStreak = 2
@@ -347,7 +349,8 @@ func forEachRaw(cmd tea.Cmd, visit func(msg tea.RawMsg)) {
 	if cmd == nil {
 		return
 	}
-	switch msg := cmd().(type) {
+	msg := cmd()
+	switch msg := msg.(type) {
 	case tea.RawMsg:
 		visit(msg)
 	case tea.BatchMsg:
@@ -355,6 +358,10 @@ func forEachRaw(cmd tea.Cmd, visit func(msg tea.RawMsg)) {
 			if sub != nil {
 				forEachRaw(sub, visit)
 			}
+		}
+	default:
+		if raw, ok := terminalDeliveryFilter(nil, msg).(tea.RawMsg); ok {
+			visit(raw)
 		}
 	}
 }

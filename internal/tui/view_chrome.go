@@ -20,18 +20,17 @@ func (m model) headerView() string {
 	if m.startupPending() {
 		statusStr = m.styles.styleHeaderPaused.Render("Orpheus")
 		if m.ui.authLoginURL != "" && !m.ui.authLoginOpen {
-			centerL1 = m.styles.styleHeaderSub.Render("Spotify sign-in required · press L to open")
+			centerL1 = m.styles.styleHeaderSub.Render("Spotify sign-in required · press l to open")
 		} else {
 			centerL1 = m.styles.styleHeaderSub.Render("connecting to Spotify…")
 		}
 		device := m.icon(iconDevice, iconDeviceNF) + " " + m.deviceName
 		rightL1 = m.styles.styleHeaderStatus.Render(truncate(device, max(1, w-lipgloss.Width(statusStr)-2)))
 	} else if m.transport.status != nil {
-		playIcon, pauseIcon := m.playPauseGlyphs()
 		if m.transport.status.Playing {
-			statusStr = m.styles.styleHeaderPlaying.Render("[" + playIcon + " Playing]")
+			statusStr = m.styles.styleHeaderPlaying.Render("Playing")
 		} else {
-			statusStr = m.styles.styleHeaderPaused.Render("[" + pauseIcon + " Paused]")
+			statusStr = m.styles.styleHeaderPaused.Render("Paused")
 		}
 
 		volBar := m.headerVolumeBar(m.transport.status.Volume)
@@ -54,7 +53,7 @@ func (m model) headerView() string {
 		if m.transport.transition.Pending() {
 			// Pushed status still describes the outgoing track; mark
 			// it so it never reads as "paused".
-			trackName = truncate(trackName, max(availCenterW-1, 1)) + "…"
+			trackName = strings.TrimSuffix(truncate(trackName, max(availCenterW-1, 1)), "…") + "…"
 		}
 		centerL1 = m.styles.styleHeaderCenter.Render(truncate(trackName, availCenterW))
 	} else {
@@ -68,6 +67,9 @@ func (m model) headerView() string {
 
 	row1 := layoutThreeZoneParts(w, statusStr, centerL1, rightL1)
 	line1 := row1.row
+	if m.bodyLayout().compact {
+		return fitCell(line1, w)
+	}
 
 	var centerL2 string
 	if m.transport.status != nil && !m.startupPending() {
@@ -97,8 +99,7 @@ func (m model) headerView() string {
 		}
 	}
 
-	sep := m.styles.sectionDivider(w)
-	return line1 + "\n" + line2 + "\n" + sep
+	return line1 + "\n" + line2
 }
 
 func layoutThreeZone(w int, left, center, right string) string {
@@ -112,6 +113,7 @@ func layoutThreeZoneParts(w int, left, center, right string) (out struct {
 	row         string
 	centerStart int
 }) {
+	left = fitCell(left, w)
 	leftW := lipgloss.Width(left)
 
 	// The right zone must always fit.
@@ -144,7 +146,8 @@ func (m model) headerVolumeBar(vol int) string {
 }
 
 func (m model) tabBarView() string {
-	key := tabBarCacheKey{m.ui.width, m.ui.activeTab}
+	compact := m.bodyLayout().compact
+	key := tabBarCacheKey{width: m.ui.width, active: m.ui.activeTab, compact: compact}
 	if cached, ok := m.styles.tabBar.get(key); ok {
 		return cached
 	}
@@ -161,17 +164,24 @@ func (m model) tabBarView() string {
 	var parts []string
 	for _, entry := range tabs {
 		label := entry.label
-		if m.ui.width < 54 {
+		if m.ui.width < 44 {
 			label = map[string]string{"Recents": "Recent", "Playlists": "List", "Albums": "Alb", "Search": "Find", "Player": "Play"}[label]
+		} else if m.ui.width < 54 {
+			label = map[string]string{"Recents": "Recent", "Playlists": "Lists", "Albums": "Albums", "Search": "Search", "Player": "Player"}[label]
 		}
 		if m.ui.activeTab == entry.t {
-			parts = append(parts, m.styles.styleTabActive.Render(" "+label+" "))
+			parts = append(parts, m.styles.styleTabActive.Render(">"+label))
 		} else {
-			parts = append(parts, m.styles.styleTabInactive.Render(" "+label+" "))
+			parts = append(parts, m.styles.styleTabInactive.Render(label))
 		}
 	}
 	sep := m.styles.styleDivider.Render("\u2502")
 	bar := strings.Join(parts, sep)
+	if compact {
+		out := fitCell(strings.Join(parts, m.styles.styleDivider.Render(" ")), m.ui.width)
+		m.styles.tabBar.put(key, out)
+		return out
+	}
 	underline := m.styles.sectionDivider(m.ui.width)
 	out := bar + "\n" + underline
 	m.styles.tabBar.put(key, out)
@@ -179,6 +189,7 @@ func (m model) tabBarView() string {
 }
 func (m model) playerBarView() string {
 	barW := m.ui.width
+	layout := m.bodyLayout()
 
 	sep := m.styles.sectionDivider(barW)
 
@@ -195,6 +206,13 @@ func (m model) playerBarView() string {
 	stateIcon := m.styles.styleHeaderPaused.Render(pauseIcon)
 	if playing {
 		stateIcon = m.styles.styleHeaderPlaying.Render(playIcon)
+	}
+	if layout.compact {
+		timeLabel := "--:--"
+		if durationMS > 0 {
+			timeLabel = fmtDuration(elapsedMS) + "/" + fmtDuration(durationMS)
+		}
+		return fitCell(stateIcon+" "+timeLabel, barW)
 	}
 
 	if durationMS > 0 && elapsedMS > durationMS {
@@ -236,7 +254,7 @@ func (m model) playerBarView() string {
 
 func (m model) trackPopupView() string {
 	modalW, _, listH := popupModalSize(m.ui.width, m.ui.height)
-	innerH := listH + 2
+	innerH := listH + 4
 
 	title := m.styles.styleTrackPopupTitle.Render("  " + m.ui.trackPopupName)
 
@@ -250,7 +268,7 @@ func (m model) trackPopupView() string {
 	}
 	var hint string
 	if m.ui.trackPopupItems != nil {
-		hint = m.styles.styleTrackPopupHint.Render(m.styles.hintLine([]key.Binding{m.ui.keys.Select, m.ui.keys.Filter, m.ui.keys.CloseModal}, modalW-modalContentInset))
+		hint = m.styles.styleTrackPopupHint.Render(m.styles.hintLine([]key.Binding{m.ui.keys.Select, withDesc(m.ui.keys.QueueAdd, "queue"), withDesc(m.ui.keys.JumpContext, "jump"), m.ui.keys.Filter, m.ui.keys.CloseModal}, modalW-modalContentInset))
 	}
 
 	return m.styles.modalFrame(m.ui.width, m.ui.height, title, hint, body, modalW, innerH)
@@ -259,7 +277,7 @@ func (m model) trackPopupView() string {
 // One source for both Update-side rebuild and View-side render, so
 // the two can never drift.
 func helpModalSize(termW, termH int) (modalW, innerH, contentW int) {
-	wantedH := max(6, termH-headerH-2)
+	wantedH := max(6, termH-2)
 	var boxH int
 	modalW, boxH, contentW = modalRect(termW, termH, termW-4, wantedH)
 	innerH = boxH
@@ -270,8 +288,8 @@ func helpModalSize(termW, termH int) (modalW, innerH, contentW int) {
 func (m *model) ensureHelpViewport() {
 	_, innerH, contentW := helpModalSize(m.ui.width, m.ui.height)
 	body := m.helpGroupedBody(contentW, innerH-4)
-	if lipgloss.Height(body) > innerH-2 {
-		v := viewport.New(viewport.WithWidth(contentW), viewport.WithHeight(innerH-2))
+	if lipgloss.Height(body) > innerH-4 {
+		v := viewport.New(viewport.WithWidth(contentW), viewport.WithHeight(innerH-4))
 		v.SetContent(body)
 		m.ui.helpViewport = &v
 	} else {
@@ -296,14 +314,12 @@ func (m model) scrollHelp(dy int) model {
 func (m model) helpModalView() string {
 	modalW, innerH, contentW := helpModalSize(m.ui.width, m.ui.height)
 
-	hint := m.ui.keys.QueueUp.Help().Key + "/" + m.ui.keys.QueueDown.Help().Key + " scroll   " + m.ui.keys.ToggleHelp.Help().Key + " or " + m.ui.keys.CloseModal.Help().Key + " close"
+	hint := m.ui.keys.ToggleHelp.Help().Key + " or " + m.ui.keys.CloseModal.Help().Key + " close"
 	// The viewport already owns the scrolled content; skip the full layout.
 	var body string
 	if vp := m.ui.helpViewport; vp != nil {
 		body = vp.View()
-		if vp.AtTop() {
-			hint = m.ui.keys.QueueUp.Help().Key + "/" + m.ui.keys.QueueDown.Help().Key + " scroll   " + m.ui.keys.CloseModal.Help().Key + " close"
-		}
+		hint = m.ui.keys.QueueUp.Help().Key + "/" + m.ui.keys.QueueDown.Help().Key + " scroll   " + hint
 	} else {
 		body = m.helpGroupedBody(contentW, innerH-4)
 	}
@@ -326,30 +342,33 @@ func frameKittyBytes(out string) string {
 }
 
 func (m model) kittyOverlay() string {
-	out, _ := m.kittyOverlayBytes()
-	return frameKittyBytes(out)
+	if m.ui.imgs == nil {
+		return ""
+	}
+	if !m.ui.imgs.queueOverlayFrame(m.kittyCoverOverlayFrame()) {
+		return ""
+	}
+	msg := terminalDeliveryFilter(nil, kittyOverlayWakeMsg{imgs: m.ui.imgs})
+	raw, ok := msg.(tea.RawMsg)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprint(raw.Msg)
 }
 
 // Suppression checks at delivery, not build: an emission built before a
 // modal opened would restore the image over the scrim. Pure deletes bypass
 // the guard — a stray delete self-heals, a stray placement corrupts.
 func (m model) kittyOverlayCmd() tea.Cmd {
-	out, content := m.kittyOverlayBytes()
-	if out == "" {
+	imgs := m.ui.imgs
+	if imgs == nil {
 		return nil
 	}
-	framed := frameKittyBytes(out)
-	if !content {
-		return tea.Raw(framed)
+	frame := m.kittyCoverOverlayFrame()
+	if !imgs.queueOverlayFrame(frame) {
+		return nil
 	}
-	imgs := m.ui.imgs
-	inner := tea.Raw(framed)
-	return func() tea.Msg {
-		if imgs != nil && imgs.overlaySuppressed() {
-			return nil
-		}
-		return inner()
-	}
+	return func() tea.Msg { return kittyOverlayWakeMsg{imgs: imgs} }
 }
 
 // ORPHEUS_KITTY_DUMP captures raw overlay bytes for a `cat` bisect;
@@ -370,51 +389,50 @@ func dumpKittyOverlay(out string) {
 // The bool marks content emissions: false (pure deletes) bypass delivery
 // suppression, true is guarded by kittyOverlayCmd.
 func (m model) kittyOverlayBytes() (string, bool) {
-	return m.kittyCoverOverlayBytes()
+	frame := m.kittyCoverOverlayFrame()
+	return frame.bytes, frame.content
 }
 
-func (m model) kittyCoverOverlayBytes() (string, bool) {
+type kittyOverlayFrame struct {
+	bytes           string
+	cleanup         string
+	imageID         uint64
+	content         bool
+	preservePending bool
+}
+
+func (m model) kittyCoverOverlayFrame() kittyOverlayFrame {
 	if m.ui.imgs == nil {
-		return "", false
+		return kittyOverlayFrame{}
 	}
 	if tooSmallFrame(m.ui.width, m.ui.height) {
 		// The frame never laid out: clear any placement.
-		if id := m.ui.imgs.takePendingKittyPurge(); id != 0 {
-			return deleteKittyImageData(id), false
-		}
-		return clearKittyPreview(m.ui.imgs), false
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 	if m.ui.imgs.protocolForRender() != imageProtocolKitty {
 		// The switch resets the slot without naming the shown image;
 		// its pending purge goes out once here, then silence.
-		if id := m.ui.imgs.takePendingKittyPurge(); id != 0 {
-			return deleteKittyImageData(id), false
-		}
-		return "", false
+		return m.kittyOverlayFrameForBytes("")
 	}
 	if m.modalKind() != modalNone {
 		// Image-scoped delete every live frame — never once-and-silent,
 		// so a missed delete or resurrected placement self-heals next
 		// frame. z=-1 sits under text as a bonus only; default-background
 		// cells may still show through.
-		return m.ui.imgs.hideOverlayWhileModal(), false
+		return m.kittyOverlayFrameForBytes(m.ui.imgs.hideOverlayWhileModal())
 	}
 	if m.startupPending() {
 		// Startup reveal: panels hold the connecting spinner, so no art may
 		// land yet. Pure deletes keep flowing so a stranded image self-heals.
-		if id := m.ui.imgs.takePendingKittyPurge(); id != 0 {
-			return deleteKittyImageData(id), false
-		}
-		return clearKittyPreview(m.ui.imgs), false
-	}
-	if m.ui.width < 64 && (m.ui.activeTab == tabSearch || m.ui.activeTab == tabRecents) {
-		// Narrow layouts contain only the list, not a large preview panel.
-		return clearKittyPreview(m.ui.imgs), false
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 	layout := m.bodyLayout()
+	if !layout.split {
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
+	}
 	rect := m.coverArt(layout.coverCols, layout.coverRows)
 	if rect.empty() {
-		return clearKittyPreview(m.ui.imgs), false
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 
 	var url, subjectID string
@@ -435,7 +453,7 @@ func (m model) kittyCoverOverlayBytes() (string, bool) {
 			subjectID = strings.TrimSpace(item.result.ID)
 		}
 	case tabRecents:
-		if item, ok := m.browse.recentsList.SelectedItem().(trackItem); ok {
+		if item, ok := m.stableRecentSelection(); ok {
 			url = item.item.ImageURL
 			subjectID = strings.TrimSpace(item.item.ID)
 		}
@@ -449,7 +467,7 @@ func (m model) kittyCoverOverlayBytes() (string, bool) {
 		}
 	}
 	if url == "" {
-		return clearKittyPreview(m.ui.imgs), false
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 
 	encoded := m.ui.imgs.encodedFor(url)
@@ -457,9 +475,9 @@ func (m model) kittyCoverOverlayBytes() (string, bool) {
 		// Same surface still loading: hold the old cover — never blank.
 		// A tab switch is a different surface, so its stale art clears.
 		if m.ui.imgs.kittyShownTab() == m.ui.activeTab {
-			return "", false
+			return m.kittyOverlayFrameForBytes("")
 		}
-		return clearKittyPreview(m.ui.imgs), false
+		return m.kittyOverlayFrameForBytes(clearKittyPreview(m.ui.imgs))
 	}
 
 	revision := uint64(0)
@@ -473,7 +491,11 @@ func (m model) kittyCoverOverlayBytes() (string, bool) {
 		url:      url,
 		revision: revision,
 	}
-	return m.kittyTransmitNewCover(intent, rect, encoded)
+	return m.kittyTransmitNewCoverFrame(intent, rect, encoded)
+}
+
+func (m model) kittyOverlayFrameForBytes(out string) kittyOverlayFrame {
+	return kittyOverlayFrame{bytes: out}
 }
 
 // Empty previews keep the cached image available for a fast restore, but
@@ -485,14 +507,10 @@ func clearKittyPreview(imgs *imgCache) string {
 	return imgs.hideOverlayForEmptyPreview()
 }
 
-// A pre-transmit pending purge rides along front: no stranded image
-// survives a rapid switch round trip.
-func (m model) kittyTransmitNewCover(intent overlayIntent, rect artRect, encoded string) (string, bool) {
+// The delivery filter appends a pending protocol-reset purge after this
+// frame, keeping replacement placement ahead of deletion.
+func (m model) kittyTransmitNewCoverFrame(intent overlayIntent, rect artRect, encoded string) kittyOverlayFrame {
 	emit, transmitID, displacedID := m.ui.imgs.commitOverlayIntent(intent)
-	purgePrefix := ""
-	if id := m.ui.imgs.takePendingKittyPurge(); id != 0 {
-		purgePrefix = deleteKittyImageData(id)
-	}
 	if !emit {
 		// Unchanged intent: the placement in the terminal is untouched (the
 		// renderer only rewrites changed cells), so re-placing would be pure
@@ -500,17 +518,22 @@ func (m model) kittyTransmitNewCover(intent overlayIntent, rect artRect, encoded
 		// shows as the art blinking at tick cadence. The one exception is a
 		// modal-close restore, which reneeds its erased placement.
 		if !m.ui.imgs.takePendingOverlayRestore() {
-			return "", false
+			return kittyOverlayFrame{preservePending: true}
 		}
-		return m.ui.imgs.frameOverlayPlacement(rect), true
+		return kittyOverlayFrame{bytes: m.ui.imgs.frameOverlayPlacement(rect), imageID: transmitID, content: true}
 	}
 	payload := buildKittyPayload(encoded, rect.cols, rect.rows, transmitID)
 	if payload == "" {
-		return purgePrefix + deleteKittyImage(displacedID), false
+		return kittyOverlayFrame{bytes: deleteKittyImage(displacedID)}
 	}
 	// The replacement lands fully placed before the displaced image
 	// drops: terminals can present mid-transmission, and a purge-first
 	// order would flash the gap. C=1 keeps the cursor where CUP put it;
 	// the hidden alt-screen cursor makes C=1-ignoring terminals harmless.
-	return purgePrefix + fmt.Sprintf("\x1b[%d;%dH%s%s", rect.row, rect.col, payload, deleteKittyImageData(displacedID)), true
+	return kittyOverlayFrame{
+		bytes:   fmt.Sprintf("\x1b[%d;%dH%s%s", rect.row, rect.col, payload, deleteKittyImageData(displacedID)),
+		cleanup: deleteKittyImageData(displacedID),
+		imageID: transmitID,
+		content: true,
+	}
 }

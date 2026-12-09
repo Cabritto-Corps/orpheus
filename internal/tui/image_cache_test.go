@@ -121,8 +121,9 @@ func TestNavKeyEmitsKittySwapForPrefetchedCover(t *testing.T) {
 			if primed == nil {
 				t.Fatal("expected an initial cover emission")
 			}
-			if raw, ok := primed().(tea.RawMsg); !ok || !strings.Contains(fmt.Sprint(raw.Msg), markerU1) {
-				t.Fatalf("expected the primed emission to carry u1, got %v", primed())
+			primedMsg := runTerminalCommand(primed)
+			if raw, ok := primedMsg.(tea.RawMsg); !ok || !strings.Contains(fmt.Sprint(raw.Msg), markerU1) {
+				t.Fatalf("expected the primed emission to carry u1, got %v", primedMsg)
 			}
 
 			var next tea.Model
@@ -160,7 +161,8 @@ func batchEmitsRaw(cmd tea.Cmd, wants ...string) bool {
 	if cmd == nil {
 		return false
 	}
-	switch msg := cmd().(type) {
+	msg := cmd()
+	switch msg := msg.(type) {
 	case tea.BatchMsg:
 		for _, c := range msg {
 			if batchEmitsRaw(c, wants...) {
@@ -175,6 +177,16 @@ func batchEmitsRaw(cmd tea.Cmd, wants ...string) bool {
 			}
 		}
 		return true
+	default:
+		if raw, ok := terminalDeliveryFilter(nil, msg).(tea.RawMsg); ok {
+			s := fmt.Sprint(raw.Msg)
+			for _, w := range wants {
+				if !strings.Contains(s, w) {
+					return false
+				}
+			}
+			return true
+		}
 	}
 	return false
 }
@@ -347,6 +359,7 @@ func TestHandleImageLoadedMsgForCurrentPlayerCoverForcesKittyRedraw(t *testing.T
 	if emit, _, _ := m.ui.imgs.commitOverlayIntent(intent); !emit {
 		t.Fatal("expected initial overlay commit to emit")
 	}
+	m.ui.imgs.markOverlayRendered(m.ui.imgs.overlay.shownID)
 	if emit, _, _ := m.ui.imgs.commitOverlayIntent(intent); emit {
 		t.Fatal("expected unchanged overlay to suppress redraw before the load")
 	}
@@ -357,9 +370,9 @@ func TestHandleImageLoadedMsgForCurrentPlayerCoverForcesKittyRedraw(t *testing.T
 	if cmd == nil {
 		t.Fatal("expected the forced redraw to ride the overlay command")
 	}
-	msg, ok := cmd().(tea.RawMsg)
+	msg, ok := runTerminalCommand(cmd).(tea.RawMsg)
 	if !ok {
-		t.Fatalf("expected tea.RawMsg, got %T", cmd())
+		t.Fatalf("expected tea.RawMsg, got %T", runTerminalCommand(cmd))
 	}
 	if !strings.Contains(fmt.Sprint(msg.Msg), "a=T") {
 		t.Fatalf("expected the overlay command to carry the redraw, got %q", fmt.Sprint(msg.Msg))
@@ -384,6 +397,7 @@ func TestHandleImageLoadedMsgForOtherURLDoesNotForceKittyRedraw(t *testing.T) {
 	if emit, _, _ := m.ui.imgs.commitOverlayIntent(intent); !emit {
 		t.Fatal("expected initial overlay commit to emit")
 	}
+	m.ui.imgs.markOverlayRendered(m.ui.imgs.overlay.shownID)
 
 	nextModel, _ := m.handleImageLoadedMsg(imageLoadedMsg{url: "u2"})
 	got := nextModel.(model)
@@ -617,6 +631,38 @@ func TestHandleTickMsgPlayerTabQueuesCurrentAlbumImageRefresh(t *testing.T) {
 	}
 }
 
+func TestHandleTickMsgPlayerTabUsesPriorityFailCooldown(t *testing.T) {
+	m := NewLoaderModel()
+	m.ui.activeTab = tabPlayer
+	m.transport.status = &spotify.PlaybackStatus{AlbumImageURL: "player-u1"}
+	m.ui.playerCoverRefreshTick = 0
+	m.ui.imgs.mu.Lock()
+	m.ui.imgs.failedAt["player-u1"] = time.Now().Add(-(imageFetchPriorityFailCooldown + time.Second))
+	m.ui.imgs.mu.Unlock()
+
+	nextModel, _ := m.Update(tickMsg{})
+	got := nextModel.(model)
+	if !hasInflightURL(got.ui.imgs, "player-u1") || got.ui.playerCoverRefreshTick != 0 {
+		t.Fatalf("tick after priority cooldown did not queue priority retry (inflight=%t tick=%d)",
+			hasInflightURL(got.ui.imgs, "player-u1"), got.ui.playerCoverRefreshTick)
+	}
+
+	recent := NewLoaderModel()
+	recent.ui.activeTab = tabPlayer
+	recent.transport.status = &spotify.PlaybackStatus{AlbumImageURL: "player-u2"}
+	recent.ui.playerCoverRefreshTick = 0
+	recent.ui.imgs.mu.Lock()
+	recent.ui.imgs.failedAt["player-u2"] = time.Now().Add(-time.Second)
+	recent.ui.imgs.mu.Unlock()
+
+	nextModel, _ = recent.Update(tickMsg{})
+	got = nextModel.(model)
+	if hasInflightURL(got.ui.imgs, "player-u2") || got.ui.playerCoverRefreshTick != 1 {
+		t.Fatalf("tick inside priority cooldown unexpectedly queued retry (inflight=%t tick=%d)",
+			hasInflightURL(got.ui.imgs, "player-u2"), got.ui.playerCoverRefreshTick)
+	}
+}
+
 func TestCoverQueueDedupesAndDrains(t *testing.T) {
 	m := NewLoaderModel()
 	m.enqueueCoverURL("u1")
@@ -663,18 +709,18 @@ func TestImageCacheBeginLoadDedupesInflightAndCached(t *testing.T) {
 
 func TestImageCacheShouldQueueLoad(t *testing.T) {
 	cache := newImgCache()
-	if !cache.shouldQueueLoad("u1") {
+	if !cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected fresh URL to be queueable")
 	}
 	if !cache.beginLoad("u1") {
 		t.Fatal("expected beginLoad to start")
 	}
-	if cache.shouldQueueLoad("u1") {
+	if cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected inflight URL to be skipped")
 	}
 	cache.finishLoad("u1")
 	cache.setImage("u1", image.NewRGBA(image.Rect(0, 0, 2, 2)), 0, 0)
-	if cache.shouldQueueLoad("u1") {
+	if cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected cached URL to be skipped")
 	}
 }
@@ -688,10 +734,10 @@ func TestImageCacheShouldQueueLoadWhenKittyEncodedMissing(t *testing.T) {
 	delete(cache.encoded, "u1")
 	cache.mu.Unlock()
 
-	if !cache.shouldQueueLoad("u1") {
+	if !cache.shouldQueueLoadWithCooldown("u1", imageFetchFailCooldown) {
 		t.Fatal("expected kitty URL to be queueable when encoded payload is missing")
 	}
-	if !cache.shouldQueuePriorityLoad("u1") {
+	if !cache.shouldQueueLoadWithCooldown("u1", imageFetchPriorityFailCooldown) {
 		t.Fatal("expected kitty priority queue to include URLs missing encoded payload")
 	}
 }
@@ -971,9 +1017,9 @@ func TestKittyStyleSwitchToPixelatedPurgesShownImage(t *testing.T) {
 	if purge == nil {
 		t.Fatal("expected the pending purge command after the switch")
 	}
-	raw, ok := purge().(tea.RawMsg)
+	raw, ok := runTerminalCommand(purge).(tea.RawMsg)
 	if !ok {
-		t.Fatalf("expected tea.RawMsg, got %T", purge())
+		t.Fatalf("expected tea.RawMsg, got %T", runTerminalCommand(purge))
 	}
 	out := fmt.Sprint(raw.Msg)
 	if !strings.Contains(out, "a=d,d=I") || !strings.Contains(out, "i="+id) {
@@ -1014,9 +1060,9 @@ func TestKittyAutoFallbackPurgesShownImage(t *testing.T) {
 	if purge == nil {
 		t.Fatal("expected the pending purge command after the fallback")
 	}
-	raw, ok := purge().(tea.RawMsg)
+	raw, ok := runTerminalCommand(purge).(tea.RawMsg)
 	if !ok {
-		t.Fatalf("expected tea.RawMsg, got %T", purge())
+		t.Fatalf("expected tea.RawMsg, got %T", runTerminalCommand(purge))
 	}
 	if out := fmt.Sprint(raw.Msg); !strings.Contains(out, "a=d,d=I") || !strings.Contains(out, "i="+id) {
 		t.Fatalf("expected one data purge of image %s, got %q", id, out)
@@ -1027,8 +1073,8 @@ func TestKittyAutoFallbackPurgesShownImage(t *testing.T) {
 }
 
 func TestKittySwitchRoundTripPurgesEveryTransmittedImage(t *testing.T) {
-	// Every transmitted ID must appear in a d=I purge; the stranded purge
-	// rides ahead of the next transmit rather than dropping.
+	// Every transmitted ID must appear in a d=I purge; the replacement is
+	// placed before the stranded image is deleted.
 	t.Setenv("TMUX", "")
 	m := NewLoaderModel()
 	m.ui.width = 120
@@ -1066,10 +1112,10 @@ func TestKittySwitchRoundTripPurgesEveryTransmittedImage(t *testing.T) {
 		t.Fatalf("expected a fresh image ID after the reset, got reused %s", id1)
 	}
 	if !strings.Contains(second, "a=d,d=I") || !strings.Contains(second, "i="+id1) {
-		t.Fatalf("expected the stranded purge of image %s up front, got %q", id1, second)
+		t.Fatalf("expected the stranded purge of image %s, got %q", id1, second)
 	}
-	if strings.Index(second, "d=I") > strings.Index(second, "a=T") {
-		t.Fatalf("expected the purge to precede the new transmit, got %q", second)
+	if strings.Index(second, "a=T") > strings.Index(second, "i="+id1) {
+		t.Fatalf("expected the new image placement before the old image purge, got %q", second)
 	}
 
 	m.ui.settings.imageStyle = config.ImageStylePixelated
@@ -1179,8 +1225,8 @@ func TestKittyOverlayResetStateNextLoadReturnsEmptyWhenNothingDisplayed(t *testi
 	m.transport.status.AlbumImageURL = "u2"
 
 	loading := m.kittyOverlay()
-	if loading != "" {
-		t.Fatalf("expected no overlay when reset and next url has no encoding and nothing was displayed, got %q", loading)
+	if !strings.Contains(loading, "a=d,d=I") || strings.Contains(loading, "a=T") {
+		t.Fatalf("expected only the pending image purge while the next cover loads, got %q", loading)
 	}
 }
 

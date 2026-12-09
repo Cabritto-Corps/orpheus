@@ -15,8 +15,13 @@ import (
 const spotifyDashboardURL = "https://developer.spotify.com/dashboard"
 const spotifySetupTutorialURL = "https://github.com/Cabritto-Corps/orpheus/blob/main/tutorial.md"
 
+type clientIDRedirectCopyMsg struct {
+	uri string
+	err error
+}
+
 func (m model) handleClientIDSetupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if msg.Code == tea.KeyEscape {
+	if msg.Code == tea.KeyEscape || (!m.ui.clientIDEditing || !isPrintableKeyPress(msg)) && keyMatches(msg, m.ui.keys.CloseModal) {
 		if m.ui.clientIDComplete {
 			m.ui.clientIDSetupOpen = false
 		} else {
@@ -48,6 +53,8 @@ func (m model) handleClientIDSetupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			return m, tea.ExecProcess(cmd, func(err error) tea.Msg { return clientIDBrowserMsg{err: err} })
 		case keyMatches(msg, key.NewBinding(key.WithKeys("c"))):
 			return m, func() tea.Msg { return clientIDCopyMsg{err: clipboard.WriteAll(spotifyDashboardURL)} }
+		case keyMatches(msg, key.NewBinding(key.WithKeys("r", "R"))):
+			return m, clientIDRedirectCopyCmd(m.ui.config.RedirectURI, clipboard.WriteAll)
 		case keyMatches(msg, key.NewBinding(key.WithKeys("t"))):
 			cmd, err := browserCommand(spotifySetupTutorialURL)
 			if err != nil {
@@ -69,8 +76,8 @@ func (m model) handleClientIDSetupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		path := m.ui.config.EnvPath
 		return m, func() tea.Msg { return clientIDSavedMsg{err: config.SaveSpotifyClientID(path, id)} }
 	case msg.Code == tea.KeyBackspace || msg.Code == tea.KeyDelete:
-		if len(m.ui.clientIDInput) > 0 {
-			m.ui.clientIDInput = m.ui.clientIDInput[:len(m.ui.clientIDInput)-1]
+		if runes := []rune(m.ui.clientIDInput); len(runes) > 0 {
+			m.ui.clientIDInput = string(runes[:len(runes)-1])
 		}
 		m.ui.clientIDNotice = ""
 	case msg.Text != "":
@@ -83,6 +90,10 @@ func (m model) handleClientIDSetupKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.ui.clientIDNotice = ""
 	}
 	return m, nil
+}
+
+func clientIDRedirectCopyCmd(uri string, write func(string) error) tea.Cmd {
+	return func() tea.Msg { return clientIDRedirectCopyMsg{uri: uri, err: write(uri)} }
 }
 
 func cleanClientIDPaste(text string) string {
@@ -110,34 +121,62 @@ func (m model) clientIDSetupModalView() string {
 	if m.ui.clientIDComplete {
 		field = m.styles.styleDimmed.Render("Saved")
 	}
-	body := lipgloss.JoinVertical(lipgloss.Left,
+	contentW := max(12, w-modalContentInset)
+	uriLabel := "Redirect URI: "
+	copyURIRow := m.styles.modalRow("Copy URI", "r", false, w)
+	switch {
+	case m.ui.clientIDEditing:
+		copyURIRow = m.styles.styleDimmed.Render(fitCell("Editing Client ID", contentW))
+	case m.ui.clientIDSaving:
+		copyURIRow = m.styles.styleDimmed.Render(fitCell("Copy unavailable while saving", contentW))
+	case m.ui.clientIDComplete:
+		copyURIRow = m.styles.styleDimmed.Render(fitCell("Setup complete", contentW))
+	}
+	compactRows := []string{
+		fitCell(uriLabel+truncate(m.ui.config.RedirectURI, max(1, contentW-lipgloss.Width(uriLabel))), contentW),
+		copyURIRow,
+		fitCell("Client ID: "+field, contentW),
+		m.styles.modalRow("Save Client ID", "enter", false, w),
+	}
+	if m.ui.clientIDSaving {
+		compactRows[3] = fitCell("Saving Client ID…", contentW)
+	}
+	if m.ui.clientIDNotice != "" {
+		compactRows = append(compactRows, m.styles.styleModalHint.Render(fitCell(m.ui.clientIDNotice, contentW)))
+	}
+	compactBody := lipgloss.JoinVertical(lipgloss.Left, compactRows...)
+	fullBody := lipgloss.JoinVertical(lipgloss.Left,
 		"Create a Spotify app and add this Redirect URI:",
-		m.styles.styleModalHint.Render("http://127.0.0.1:8989/callback"),
+		m.styles.styleModalHint.Render(m.ui.config.RedirectURI),
 		"Select Web API and Web Playback SDK.",
 		"In User Management, add your Spotify account email as a user.",
 		"",
 		m.styles.modalRow("Open dashboard", "o", false, w),
 		m.styles.modalRow("Open setup guide", "t", false, w),
 		m.styles.modalRow("Copy dashboard link", "c", false, w),
-		lipgloss.NewStyle().Width(max(12, w-modalContentInset)).Border(lipgloss.RoundedBorder()).Padding(0, 1).Render(field),
+		lipgloss.NewStyle().Width(max(12, w-modalContentInset)).Border(m.styles.themeBorder()).Padding(0, 1).Render(field),
 		m.styles.modalRow("Save Client ID", "enter", false, w),
 	)
 	if m.ui.clientIDSaving {
-		body = lipgloss.JoinVertical(lipgloss.Left, body, "", "Saving Client ID…")
+		fullBody = lipgloss.JoinVertical(lipgloss.Left, fullBody, "", "Saving Client ID…")
 	}
 	if m.ui.clientIDNotice != "" {
-		body = lipgloss.JoinVertical(lipgloss.Left, body, "", m.styles.styleModalHint.Render(m.ui.clientIDNotice))
+		fullBody = lipgloss.JoinVertical(lipgloss.Left, fullBody, "", m.styles.styleModalHint.Render(m.ui.clientIDNotice))
 	}
-	hint := "o dashboard · t guide · c copy · i edit ID"
+	compact := m.bodyLayout().compact || contentSizedModalHeight(m.ui.width, m.ui.height, w, fullBody) > max(4, m.ui.height-2)
+	body := fullBody
+	if compact {
+		body = compactBody
+	}
+	hint := "o dashboard · t guide · c copy · i edit ID · r copy URI"
 	if m.ui.clientIDEditing {
-		hint = "terminal paste · enter save · esc shortcuts"
+		hint = "terminal paste · enter save · " + modalEditExitHint(m.ui.keys.CloseModal)
 	}
 	if m.ui.clientIDComplete {
-		hint = "esc close · continuing to sign-in"
+		hint = modalCloseHint(m.ui.keys.CloseModal) + " · continuing to sign-in"
 	}
-	innerW := max(12, w-modalContentInset)
-	wrapped := lipgloss.NewStyle().Width(innerW).Render(body)
+	wantedH := contentSizedModalHeight(m.ui.width, m.ui.height, w, body)
 	return m.styles.modalFrame(m.ui.width, m.ui.height,
 		m.styles.styleModalTitle.Render("Spotify Web API setup"),
-		m.styles.styleModalHint.Render(hint), body, w, lipgloss.Height(wrapped)+4)
+		m.styles.styleModalHint.Render(hint), body, w, wantedH)
 }

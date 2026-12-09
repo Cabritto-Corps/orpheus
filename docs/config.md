@@ -1,145 +1,181 @@
-# Configuration files
+# Configuration
 
-Orpheus keeps its configuration in one directory: a `.env` for the settings and a few json files that the app writes for you. Everything can be moved, and everything falls back to sane defaults when missing.
+Orpheus stores settings, themes, key bindings, and credentials in its config directory. It creates files when needed and preserves unrelated user settings.
 
-## Where files live
+## Config directory and files
 
-The config directory is `~/.config/orpheus` on Linux. Change it with the `ORPHEUS_CONFIG_DIR` variable (in your shell, not in the `.env`).
+`ORPHEUS_CONFIG_DIR` selects the config directory when set. Otherwise Orpheus uses the platform config location:
 
-| File | What it is | Who creates it |
-| --- | --- | --- |
-| `.env` | bootstrap: your Spotify client id, plus any override you deliberately set. Written by you only, never by orpheus | you |
-| `config.json` | the app settings the UI manages (crossfade, audio cache, image style) | the settings modal |
-| `theme.json` | your theme | the theme picker / you ([theming](theming.md)) |
-| `keys.json` | your keybinds | written when you rebind a key in settings |
-| `token.json` | Spotify Web API login | `orpheus auth login` |
-| `state.json` | playback session login | the first time the player connects |
-| `orpheus.log` | logs | orpheus, every run |
+- Linux: `$XDG_CONFIG_HOME/orpheus`, or `~/.config/orpheus` when `XDG_CONFIG_HOME` is unset.
+- macOS: `~/Library/Application Support/orpheus`.
 
-Deleting one of them just resets that part:
+| File | Purpose |
+| --- | --- |
+| `.env` | Spotify Client ID and environment overrides |
+| `config.json` | Settings managed by the Settings modal |
+| `theme.json` | Theme overrides |
+| `keys.json` | Key binding overrides |
+| `token.json` | Spotify Web API catalog login from `orpheus auth login` |
+| `state.json` | Spotify playback session credentials from the player sign-in |
+| `orpheus.log` | Application log (unless `ORPHEUS_LOG_FILE` overrides it) |
 
-- delete `state.json` → the next run asks you to link the player again (browser popup)
-- delete `token.json` → run `orpheus auth login` again for library browsing
-- delete `theme.json` / `keys.json` → back to the default theme and default keys
+The catalog and playback credentials are separate by design. The Web API uses PKCE and stores its token in `token.json`; the playback engine has its own sign-in and stores its session in `state.json`. A public Spotify desktop Client ID caused rate-limit and performance problems, so Orpheus requires your own Spotify app's `SPOTIFY_CLIENT_ID` and keeps both flows. Having either file only confirms that a local file exists; it does not prove the credentials are valid or that playback is ready.
+
+Deleting `token.json` requires `orpheus auth login` again for catalog access. Deleting `state.json` makes the player request its playback sign-in again. Removing `theme.json` or `keys.json` restores that file's defaults.
+
+## First-time setup and diagnostics
+
+Create a Spotify app in the [developer dashboard](https://developer.spotify.com/dashboard/), set the redirect URI to `http://127.0.0.1:8989/callback`, enable Web API and Web Playback SDK, and add your account under User Management when the app is in Development Mode. Set your personal Client ID in `.env`, or start Orpheus and use its in-app setup prompt to enter and save it. The setup writes the Client ID to the selected `.env` without discarding other lines.
+
+`orpheus auth login` authorizes the Web API catalog. The player's first playback connection uses the separate playback sign-in. Both are needed for full catalog and playback use. See the [tutorial](../tutorial.md) for the sequence and why the logins stay separate.
+
+`orpheus check` first reports local config warnings and whether `token.json` and `state.json` exist, then runs Spotify API checks if the catalog token is present. Presence is not credential validation or a playback readiness test. `orpheus --version` (also `-v` or `version`) prints the build version.
+
+## `.env` loading and saving
+
+Orpheus loads one `.env` file: it checks the current working directory first, then the config directory. Existing process environment variables take precedence over values loaded from the file. For a globally installed binary, keep `.env` in the config directory so it works from any working directory.
+
+The in-app Client ID setup can create or update the selected `.env` atomically and preserves its other lines. A `.env` beside the repository is gitignored; never commit Client IDs, tokens, or other credentials.
 
 ## Key bindings (`keys.json`)
 
-Every action can be rebound in **Settings → Keybinds** (`o`), or by editing `keys.json`. Keys are arrays so an action may have aliases. Search's default is `ctrl+f`, with `ctrl+l` and `f3` as additional shortcuts; some terminals reserve `ctrl+l` to redraw the screen. `/` remains the local filter for the current list.
+Every listed action can be rebound in **Settings → Keybinds** (`o`) or in `keys.json`. Each value may be one string or an array of strings; arrays assign aliases. The file only needs actions you want to override. Named keys and modifiers are lowercase, such as `ctrl+f`, `f3`, `tab`, or `up`; printable character keys are case-sensitive (for example, `x` vs `X`). The `quit` action always retains `ctrl+c`, even if you omit it from the override.
+
+| Action | Default key(s) |
+| --- | --- |
+| `play_pause` | `space` |
+| `next` | `n` |
+| `prev` | `p` |
+| `shuffle` | `s` |
+| `loop` | `l` |
+| `vol_up` | `+`, `=` |
+| `vol_down` | `-` |
+| `seek_back` | `left` |
+| `seek_fwd` | `right` |
+| `tab` | `tab` |
+| `tab_prev` | `shift+tab` |
+| `tab_1` | `1` |
+| `tab_2` | `2` |
+| `tab_3` | `3` |
+| `tab_4` | `4` |
+| `tab_5` | `5` |
+| `jump_context` | `g` |
+| `refresh` | `r` |
+| `filter` | `/` |
+| `search` | `ctrl+f`, `ctrl+l`, `f3` |
+| `select` | `enter`, `return` |
+| `toggle_help` | `?` |
+| `settings` | `o` |
+| `close_modal` | `esc` |
+| `quit` | `q`, `ctrl+c` (always retained) |
+| `queue_up` | `up`, `k` |
+| `queue_down` | `down`, `j` |
+| `queue_jump` | `enter`, `return` |
+| `queue_add` | `a` |
+| `queue_remove` | `x`, `d` |
+| `queue_clear` | `X` |
+| `queue_move_up` | `[` |
+| `queue_move_down` | `]` |
 
 ```json
 {
   "search": ["ctrl+f", "ctrl+l", "f3"],
-  "filter": ["/"]
+  "filter": "/",
+  "queue_remove": ["x", "d"]
 }
 ```
 
-The file only needs to contain the actions you want to override. Key names are case-sensitive lowercase names such as `ctrl+f`, `f3`, `tab`, `up`, or a printable character. Search opens the Spotify Search tab; the local filter stays scoped to the current Recents, Playlists, or Albums tab.
-
-Recents combines up to 100 unique tracks: the current track, this session's
-plays, then Spotify recent plays, in that order.
-The Recents filter matches titles and all listed artists. Including playback/recent tracks
-does not save them to your Spotify library. Recent plays need the
-`user-read-recently-played` scope; after adding that scope, run `orpheus auth login`
-again to grant it to the existing token.
-
-## The `.env` loading order
-
-Only one `.env` is read, in this order:
-
-1. the process environment — what your shell already exports always wins
-2. `.env` in the directory you launched orpheus from
-3. `.env` in the config directory (`~/.config/orpheus/.env`)
-
-So for a globally installed `orpheus`, put your `.env` in the config directory and it works from anywhere. If a `.env` exists in the directory you launch from, that one wins — handy for testing.
-
-The `.env` is yours: orpheus reads it but never writes it. All you normally need in it is the client id.
+Spotify Search opens the Search tab. `/` filters the current local list. Some terminals reserve `ctrl+l` for screen redraw; `ctrl+f` and `f3` are alternatives.
 
 ## `config.json`
 
-The settings you change inside orpheus (crossfade, audio cache, image style) live here, written by the settings modal:
+Settings changed in the modal are written here. A value present in `config.json` takes precedence over its environment fallback; omitted values continue to use the environment or defaults.
 
 ```json
 {
-  "crossfade": {
-    "enabled": true,
-    "seconds": 4
-  },
-  "audio_cache": {
-    "enabled": true,
-    "size_mb": 2048
-  },
-  "images": {
-    "style": "pixelated"
+  "crossfade": { "enabled": true, "seconds": 4 },
+  "audio_cache": { "enabled": true, "size_mb": 2048 },
+  "images": { "style": "pixelated" },
+  "audio": {
+    "bitrate": 320,
+    "backend": "pulseaudio",
+    "device": "default",
+    "disable_autoplay": false,
+    "normalisation_enabled": true,
+    "normalisation_use_album_gain": false,
+    "normalisation_pregain": 0
   }
 }
 ```
 
-Precedence for these settings: a value in `config.json` wins over the `.env`/environment copy, because the settings UI writes there. Anything the file leaves out keeps falling back to the environment and the defaults, so you can hand-edit just one field. The first time you change one of these settings in the modal, the whole current state is written — that also migrates whatever your `.env` carried.
+The optional `"audio"` section controls playback quality, output backend, autoplay, and ReplayGain loudness normalization (`config.json` overrides `orpheus_*` environment variables, which override built-in defaults; omitted keys inherit the environment or default). Changes under `"audio"` are applied when creating the playback engine, so restart Orpheus for updates to take effect:
 
-### Cover image style
+- `bitrate`: `96`, `160` (default), or `320` kbps. Requesting `320` kbps requires Spotify Premium and stream availability for that track/session; if unavailable, playback uses the best supported format Spotify offers.
+- `backend`: `pulseaudio` or `alsa` on Linux (default `pulseaudio`); `audio-toolbox` or `pulseaudio` on macOS (default `audio-toolbox`).
+- `device`: non-empty ALSA audio output device name (applies to the `alsa` backend; default `"default"`).
+- `disable_autoplay`: when `true`, playback stops after the context/queue ends instead of rolling over to Spotify autoplay recommendations (default `false`).
+- `normalisation_enabled`: enable ReplayGain loudness normalization (default `true`).
+- `normalisation_use_album_gain`: normalize using album gain instead of track gain (default `false`).
+- `normalisation_pregain`: gain offset in dB from `-12` to `12` (default `0`).
 
-Settings > Images selects `rendered` or `pixelated`:
+The **Images** setting selects `rendered` or `pixelated` cover art. `rendered` uses Kitty graphics when supported, with the half-block ANSI renderer as a fallback. `pixelated` uses half-block ANSI art. This applies to the large cover and Search/Recents thumbnails. Kitty graphics in tmux require `set -g allow-passthrough on` (tmux 3.3+); Orpheus wraps Kitty sequences for tmux when `$TMUX` is set.
 
-- `rendered`: use kitty graphics when the terminal supports the kitty protocol. On other terminals, the existing half-block fallback still applies.
-- `pixelated`: always use half-block ANSI art, even on a terminal where kitty graphics would work.
+An explicit `config.json` image style wins over `ORPHEUS_IMAGE_PROTOCOL`. Without an explicit style, the environment can force `kitty`, `ansi`, or `none`.
 
-This selection applies to both the large preview and list thumbnails in Search
-and Recents. For non-pixelated thumbnails, use `rendered` in a Kitty-compatible
-terminal (such as Kitty or Ghostty). ANSI fallback has limited cell resolution.
-
-Inside tmux, kitty graphics additionally need `set -g allow-passthrough on` in `~/.tmux.conf` (tmux 3.3+ defaults it off): without it the multiplexer swallows the image sequences and covers stay blank. orpheus wraps its graphics for tmux passthrough automatically when `$TMUX` is set.
-
-An explicit `config.json` choice wins over `ORPHEUS_IMAGE_PROTOCOL`. If `config.json` leaves `images.style` unset, the environment controls startup: `kitty`, `ansi`, or `none`.
-
-## Every `.env` variable
+## Environment variables
 
 ### Spotify app
 
-| Variable | Default | What it does |
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `SPOTIFY_CLIENT_ID` | *(required)* | your app's client id from the [developer dashboard](https://developer.spotify.com/dashboard/) |
-| `spotify_redirect_uri` | `http://127.0.0.1:8989/callback` | must match your dashboard redirect |
-| `spotify_scopes` | `streaming,user-read-playback-state,user-modify-playback-state,user-read-currently-playing,user-read-recently-played,playlist-read-private,playlist-read-collaborative,user-library-read` | comma separated scope list |
-| `spotify_device_name` | `orpheus` | how the player shows up in Spotify's device picker |
+| `SPOTIFY_CLIENT_ID` | required | Personal app Client ID from the [developer dashboard](https://developer.spotify.com/dashboard/) |
+| `spotify_redirect_uri` | `http://127.0.0.1:8989/callback` | Must match the app's redirect URI |
+| `spotify_scopes` | `streaming,user-read-playback-state,user-modify-playback-state,user-read-currently-playing,user-read-recently-played,playlist-read-private,playlist-read-collaborative,user-library-read` | Comma-separated Web API scopes |
+| `spotify_device_name` | `orpheus` | Device name shown in Spotify's device picker |
 
-### Player
+### Playback and hooks
 
-The crossfade and cache variables are fallbacks: once `config.json` defines them (the first time you change them in settings), the file wins. They apply on restart either way.
-
-| Variable | Default | What it does |
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `orpheus_crossfade` | `false` | crossfade between tracks |
-| `orpheus_crossfade_seconds` | `3` | crossfade length, 0 to 30 |
-| `orpheus_audio_cache_enabled` | `false` | on-disk encrypted audio cache |
-| `orpheus_audio_cache_size_mb` | `1024` | cache size cap, 64 to 4096 |
-| `orpheus_audio_cache_dir` | *config dir* | where the cache lives |
-| `orpheus_on_song_change` | *(empty)* | command to run when the song changes |
+| `orpheus_crossfade` | `false` | Enable crossfade |
+| `orpheus_crossfade_seconds` | `3` | Crossfade duration, 0–30 seconds |
+| `orpheus_audio_cache_enabled` | `false` | Enable encrypted on-disk audio cache |
+| `orpheus_audio_cache_size_mb` | `1024` | Cache limit, 64–4096 MB |
+| `orpheus_audio_cache_dir` | platform cache directory | Optional cache location; by default `os.UserCacheDir()/orpheus/audio-cache` (`~/.cache/orpheus/audio-cache` on Linux and `~/Library/Caches/orpheus/audio-cache` on macOS). If the user cache directory cannot be resolved, Orpheus falls back to `<config-dir>/cache/audio`. |
+| `orpheus_bitrate` | `160` | Stream bitrate in kbps (`96`, `160`, or `320`; `320` depends on Spotify Premium and format availability) |
+| `orpheus_audio_backend` | `pulseaudio` (Linux), `audio-toolbox` (macOS) | Audio output backend (`pulseaudio` or `alsa` on Linux; `audio-toolbox` or `pulseaudio` on macOS) |
+| `orpheus_audio_device` | `default` | Audio output device name for the `alsa` backend (non-empty trimmed string) |
+| `orpheus_disable_autoplay` | `false` | Disable Spotify autoplay radio after the queue finishes |
+| `orpheus_normalisation_enabled` | `true` | Enable loudness normalization |
+| `orpheus_normalisation_use_album_gain` | `false` | Use album gain instead of track gain for loudness normalization |
+| `orpheus_normalisation_pregain` | `0` | Loudness pregain offset in dB (`-12` to `12`) |
+| `orpheus_on_song_change` | empty | Optional command template run after a track change |
 
-### Look and feel
+For `orpheus_on_song_change`, `{track}`, `{artist}`, and `{id}` are replaced with the current track name, artist, and Spotify track ID. The command also receives `ORPHEUS_TRACK`, `ORPHEUS_ARTIST`, and `ORPHEUS_TRACK_ID` environment variables. Orpheus splits the expanded string on whitespace into an executable and arguments; it does not interpret shell quoting, pipes, or other shell syntax. The command has a 10-second timeout, and its stdout and stderr are discarded so they do not corrupt the terminal display.
 
-| Variable | Default | What it does |
+### Appearance
+
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `orpheus_theme` | `default` | preset name ([theming](theming.md)) |
-| `orpheus_theme_file` | *config dir*`/theme.json` | where the theme lives |
-| `orpheus_keys_file` | *config dir*`/keys.json` | where the keybinds live |
-| `orpheus_nerd_fonts` | `auto` | `true`/`false`/`auto` — auto-detects a Nerd Font via fontconfig |
-| `ORPHEUS_IMAGE_PROTOCOL` | *(auto)* | force image protocol: `kitty`, `ansi` or `none` |
+| `orpheus_theme` | `default` | Theme preset name ([theming guide](theming.md)) |
+| `orpheus_theme_file` | `<config-dir>/theme.json` | Theme file path |
+| `orpheus_keys_file` | `<config-dir>/keys.json` | Key binding file path |
+| `orpheus_nerd_fonts` | `auto` | `auto`, `true`, or `false`; `auto` detects Nerd Fonts through `fc-list`. Invalid values are logged and fall back to auto-detection. |
+| `ORPHEUS_IMAGE_PROTOCOL` | automatic | Force `kitty`, `ansi`, or `none` when `config.json` does not set an image style |
 
-### Files
+### Files and logging
 
-| Variable | Default | What it does |
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `orpheus_config_file` | *config dir*`/config.json` | where the app settings live |
-| `orpheus_token_path` | *config dir*`/token.json` | web api token location |
-| `orpheus_theme_file` | *config dir*`/theme.json` | theme file location |
-| `orpheus_keys_file` | *config dir*`/keys.json` | keys file location |
-| `orpheus_log_file` | *config dir*`/orpheus.log` | app log location (`ORPHEUS_LOG_FILE` overrides it) |
+| `orpheus_config_file` | `<config-dir>/config.json` | Settings file path |
+| `orpheus_token_path` | `<config-dir>/token.json` | Web API token path |
+| `orpheus_log_file` | `<config-dir>/orpheus.log` | Application log path; `ORPHEUS_LOG_FILE` takes precedence when set |
 
-## When values are wrong
+## Invalid values
 
-A malformed value (say `orpheus_crossfade_seconds=abc`) falls back to the default and shows up as a `⚠` warning row in the settings modal, so nothing silently misconfigures itself. A malformed `config.json` warns too and falls back to the environment values. The log has the details.
+Invalid settings such as `orpheus_crossfade_seconds=abc`, unsupported `orpheus_bitrate`/`audio.bitrate`, unsupported `audio.backend`, blank `audio.device`, or out-of-range `normalisation_pregain` fall back to defaults and appear as warnings from the Settings modal and `orpheus check`. Invalid values for `orpheus_nerd_fonts` are logged and use automatic detection; they are not included in `config.Warnings()`.
 
 ## See also
 
-- [tutorial](../tutorial.md) — first time setup
-- [theming](theming.md) — themes and the options editor
+- [Tutorial](../tutorial.md) — first-time setup
+- [Theming](theming.md) — themes and the options editor

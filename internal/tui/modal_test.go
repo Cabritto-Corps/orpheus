@@ -135,6 +135,7 @@ func openSettingsForTest(m model) model {
 
 func TestModalFrameGoldenParts(t *testing.T) {
 	st := buildThemeStyles(themePresetState("default"))
+	st.colorProfile = colorprofile.TrueColor
 	title := st.styleModalTitle.Render("Settings")
 	body := "\n  body line\n"
 	out := st.modalFrame(100, 30, title, st.styleModalHint.Render("esc: close"), body, 52, 12)
@@ -151,17 +152,18 @@ func TestModalFrameGoldenParts(t *testing.T) {
 	if !strings.Contains(out, "─") {
 		t.Fatal("separator missing")
 	}
-	if !strings.Contains(out, "░") {
-		t.Fatal("dim backdrop missing")
+	if strings.Contains(out, "░") {
+		t.Fatal("modal backdrop still uses stipple")
+	}
+	if scrim := st.bgSequence(st.colorScrim); !strings.Contains(out, scrim) {
+		t.Fatal("solid modal backdrop lost its scrim tone")
 	}
 	if !strings.Contains(out, "╭") && !strings.Contains(out, "┌") {
 		t.Fatal("modal border missing")
 	}
 }
 
-// TestModalFrameTransparentBackdrop: the dim ░ pattern survives without
-// a page fill — painting page behind the box would reclaim the frame the
-// mode promises to the terminal.
+// Transparent modal whitespace must leave the terminal surface visible.
 func TestModalFrameTransparentBackdrop(t *testing.T) {
 	state := themePresetState("default")
 	state.backgrounds.Style = "transparent"
@@ -170,14 +172,36 @@ func TestModalFrameTransparentBackdrop(t *testing.T) {
 	title := st.styleModalTitle.Render("Settings")
 	body := "\n  body line\n"
 	out := st.modalFrame(100, 30, title, st.styleModalHint.Render("esc: close"), body, 52, 12)
-	if !strings.Contains(out, "░") {
-		t.Fatal("transparent backdrop lost the dim pattern")
+	if strings.Contains(out, "░") {
+		t.Fatal("transparent backdrop still uses stipple")
 	}
 	if !strings.Contains(out, "╭") && !strings.Contains(out, "┌") {
 		t.Fatal("transparent modal lost its border")
 	}
 	if pageSeq := st.bgSequence(st.colorPage); strings.Contains(out, pageSeq) {
 		t.Fatal("transparent backdrop paints the page background")
+	}
+	if scrim := st.bgSequence(st.colorScrim); strings.Contains(out, scrim) {
+		t.Fatal("transparent backdrop paints a solid scrim")
+	}
+}
+
+func TestModalFrameAsciiBackdropClean(t *testing.T) {
+	st := buildThemeStyles(themePresetState("default"))
+	st.colorProfile = colorprofile.TrueColor
+	scrimSeq := st.bgSequence(st.colorScrim)
+	st.colorProfile = colorprofile.Ascii
+	title := st.styleModalTitle.Render("Settings")
+	out := st.modalFrame(80, 24, title, st.styleModalHint.Render("esc: close"), "\n  body line\n", 48, 10)
+	if strings.Contains(out, "░") {
+		t.Fatal("ASCII modal backdrop still uses stipple")
+	}
+	if scrimSeq != "" && strings.Contains(out, scrimSeq) {
+		t.Fatal("ASCII modal backdrop emitted scrim background sequences")
+	}
+	topBackdrop, _, _ := strings.Cut(out, "\n")
+	if strings.Contains(topBackdrop, "\x1b[") || strings.Trim(topBackdrop, " ") != "" {
+		t.Fatalf("ASCII modal backdrop row was not plain spaces: %q", topBackdrop)
 	}
 }
 

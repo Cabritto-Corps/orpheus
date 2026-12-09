@@ -20,22 +20,6 @@ func (m model) handleWindowSizeMsg(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 
 	m.ui.imgs.invalidateCovers()
 
-	layout := m.bodyLayout()
-	listInnerW := layout.rightW - 1
-	listInnerH := layout.bodyH - 4
-
-	m.browse.playlistList.SetSize(listInnerW, listInnerH)
-	m.browse.albumList.SetSize(listInnerW, listInnerH)
-	m.browse.recentsList.SetSize(listInnerW, listInnerH)
-	m.browse.search.list.SetSize(listInnerW, listInnerH-2)
-	m.browse.search.input.SetWidth(max(10, listInnerW-18))
-	if m.ui.width < 64 {
-		m.browse.recentsList.SetSize(max(1, m.ui.width-1), max(1, listInnerH))
-		m.browse.search.list.SetSize(max(1, m.ui.width-1), max(1, listInnerH-2))
-		m.browse.search.input.SetWidth(max(1, m.ui.width-18))
-	}
-	m.normalizeLibraryPagination()
-
 	if m.ui.helpOpen {
 		m.ensureHelpViewport()
 	}
@@ -50,8 +34,31 @@ func (m model) handleWindowSizeMsg(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(
 		m.loadVisiblePlaylistCoversCmd(),
 		m.loadSelectedSearchCoverCmd(),
-		m.kittyOverlayCmd(),
 	)
+}
+
+func (m *model) syncBodySizes() {
+	layout := m.bodyLayout()
+	listInnerW := m.ui.width - 1
+	listInnerH := layout.bodyH - 1
+	searchListH := layout.bodyH - 2
+	if layout.split {
+		listInnerW = layout.rightW - 1
+	}
+	if layout.compact {
+		listInnerH = layout.bodyH
+		searchListH = layout.bodyH - 1
+	}
+	listInnerW = max(0, listInnerW)
+	listInnerH = max(0, listInnerH)
+	searchListH = max(0, searchListH)
+
+	m.browse.playlistList.SetSize(listInnerW, listInnerH)
+	m.browse.albumList.SetSize(listInnerW, listInnerH)
+	m.browse.recentsList.SetSize(listInnerW, listInnerH)
+	m.browse.search.list.SetSize(listInnerW, searchListH)
+	m.browse.search.input.SetWidth(max(10, listInnerW-18))
+	m.normalizeLibraryPagination()
 }
 
 func (m model) nextTickInterval() time.Duration {
@@ -123,7 +130,7 @@ func (m model) handleTickMsg() (tea.Model, tea.Cmd) {
 	}
 	if m.ui.activeTab == tabPlayer && m.transport.status != nil {
 		url := strings.TrimSpace(m.transport.status.AlbumImageURL)
-		if url != "" && m.ui.imgs.shouldQueuePriorityLoad(url) {
+		if url != "" && m.ui.imgs.shouldQueueLoadWithCooldown(url, imageFetchPriorityFailCooldown) {
 			playerCoverCmd = m.loadImageCmd(url, true)
 			m.ui.playerCoverRefreshTick = 0
 		} else if m.ui.playerCoverRefreshTick >= playerCoverRefreshEvery {
@@ -196,26 +203,8 @@ func (m model) handlePlaylistsMsg(msg playlistsMsg) (tea.Model, tea.Cmd) {
 		ImageURL: likedSongsImageURL,
 	}})
 	alItems := make([]list.Item, 0, len(msg.items))
-	seenPl := make(map[string]struct{}, len(plItems))
-	for _, item := range plItems {
-		pl, ok := item.(playlistItem)
-		if !ok {
-			continue
-		}
-		if pl.summary.Kind == spotify.ContextKindLikedSongs {
-			continue
-		}
-		seenPl[pl.summary.ID] = struct{}{}
-	}
+	seenPl := make(map[string]struct{}, len(msg.items))
 	seenAl := make(map[string]struct{}, len(alItems))
-	for _, item := range alItems {
-		pl, ok := item.(playlistItem)
-		if !ok {
-			continue
-		}
-		seenAl[pl.summary.ID] = struct{}{}
-	}
-
 	missingImageURLs := 0
 	for _, pl := range msg.items {
 		item := playlistItem{summary: pl}
@@ -223,25 +212,18 @@ func (m model) handlePlaylistsMsg(msg playlistsMsg) (tea.Model, tea.Cmd) {
 			if _, exists := seenAl[pl.ID]; !exists {
 				alItems = append(alItems, item)
 				seenAl[pl.ID] = struct{}{}
+				if strings.TrimSpace(pl.ImageURL) == "" {
+					missingImageURLs++
+				}
 			}
 		} else {
 			if _, exists := seenPl[pl.ID]; !exists {
 				plItems = append(plItems, item)
 				seenPl[pl.ID] = struct{}{}
+				if strings.TrimSpace(pl.ImageURL) == "" {
+					missingImageURLs++
+				}
 			}
-		}
-	}
-
-	for _, item := range plItems {
-		pl, ok := item.(playlistItem)
-		if ok && strings.TrimSpace(pl.summary.ImageURL) == "" {
-			missingImageURLs++
-		}
-	}
-	for _, item := range alItems {
-		al, ok := item.(playlistItem)
-		if ok && strings.TrimSpace(al.summary.ImageURL) == "" {
-			missingImageURLs++
 		}
 	}
 
@@ -349,11 +331,7 @@ func (m model) handleImageLoadFailure(url string, err error) (model, tea.Cmd) {
 	if spotify.IsRateLimitError(err) {
 		m.ui.imgs.markFailed(url)
 		m.ui.cover.clearRetry(url)
-		if wait, ok := spotify.RateLimitRetryAfter(err); ok {
-			m.ui.cover.pauseSweep(min(wait, sweepPauseMax))
-		} else {
-			m.ui.cover.pauseSweep(time.Minute)
-		}
+		m.pauseCoverSweepForRateLimit(err)
 		return m, nil
 	}
 	attempt := m.ui.cover.imageRetryCount[url] + 1
@@ -368,6 +346,14 @@ func (m model) handleImageLoadFailure(url string, err error) (model, tea.Cmd) {
 	}
 	_, token := m.ui.cover.nextRetry(url)
 	return m, m.imageRetryCmd(url, attempt, token)
+}
+
+func (m *model) pauseCoverSweepForRateLimit(err error) {
+	if wait, ok := spotify.RateLimitRetryAfter(err); ok {
+		m.ui.cover.pauseSweep(min(wait, sweepPauseMax))
+		return
+	}
+	m.ui.cover.pauseSweep(time.Minute)
 }
 
 func (m model) handleImageRetryMsg(msg imageRetryMsg) (tea.Model, tea.Cmd) {
@@ -389,11 +375,7 @@ func (m model) handleCoverImageResolvedMsg(msg coverImageResolvedMsg) (tea.Model
 	delete(m.ui.cover.resolveInFlight, key)
 	if msg.err != nil {
 		if spotify.IsRateLimitError(msg.err) {
-			if wait, ok := spotify.RateLimitRetryAfter(msg.err); ok {
-				m.ui.cover.pauseSweep(min(wait, sweepPauseMax))
-			} else {
-				m.ui.cover.pauseSweep(time.Minute)
-			}
+			m.pauseCoverSweepForRateLimit(msg.err)
 		}
 		slog.Warn("resolve context image URL failed", "kind", msg.kind, "id", msg.id, "error", msg.err)
 		return m, nil
@@ -413,8 +395,12 @@ func (m model) handleTUICmdRetryMsg(msg tuiCmdRetryMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.left <= 1 {
 		// The command never reached the player: surface it instead of returning stale.
-		m.transport.playbackErr = errors.New("command could not be sent — player busy")
+		m.setPlaybackErr(errors.New("command could not be sent — player busy"), false)
 		m.transport.transition.Clear()
+		if msg.cmd.Kind == librespot.TUICommandQueueJump || msg.cmd.Kind == librespot.TUICommandPlayContextFromTrack || msg.cmd.Kind == librespot.TUICommandPlayContext {
+			m.transport.pendingContextFrom = ""
+			m.transport.pendingContextFromAt = time.Time{}
+		}
 		return m, nil
 	}
 	return m, m.tuiCmdRetryCmd(msg.cmd, msg.left-1)
@@ -468,10 +454,6 @@ func (m model) handleSeekDebounceMsg(msg seekDebounceMsg) (tea.Model, tea.Cmd) {
 
 func (m model) handleFilterMatchesMsg(msg list.FilterMatchesMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
-	if m.ui.helpOpen {
-		m.ensureHelpViewport()
-	}
-
 	if m.ui.trackPopupOpen {
 		m.ui.trackPopupList, cmd = m.ui.trackPopupList.Update(msg)
 		return m, cmd
@@ -503,9 +485,9 @@ func (m model) handleTrackPopupItemsMsg(msg trackPopupItemsMsg) (tea.Model, tea.
 func (m *model) retruncateTrackPopupTitles() {
 	maxTitleW := max(m.ui.trackPopupWidth-6, 10)
 	items := make([]list.Item, 0, len(m.ui.trackPopupItems))
-	for _, qi := range m.ui.trackPopupItems {
+	for i, qi := range m.ui.trackPopupItems {
 		qi.Name = truncate(qi.Name, maxTitleW)
-		items = append(items, trackItem{item: qi})
+		items = append(items, trackItem{item: qi, occurrence: i, hasOccurrence: true})
 	}
 	m.ui.trackPopupList.SetItems(items)
 	// The first SetItems leaves TotalPages at 0, so re-run SetSize; otherwise the modal clamp cuts the dots.
@@ -522,7 +504,7 @@ func (m *model) tickTrackPopupWait() tea.Cmd {
 		return nil
 	}
 	m.ui.trackPopupOpen = false
-	m.transport.playbackErr = errors.New("couldn't load tracks — timed out")
+	m.setPlaybackErr(errors.New("couldn't load tracks — timed out"), false)
 	return nil
 }
 
@@ -533,11 +515,7 @@ func (m model) handleCoverImageURLsBatchResolvedMsg(msg coverImageURLsBatchResol
 		delete(m.ui.cover.resolveInFlight, key)
 		if r.err != nil {
 			if spotify.IsRateLimitError(r.err) {
-				if wait, ok := spotify.RateLimitRetryAfter(r.err); ok {
-					m.ui.cover.pauseSweep(min(wait, sweepPauseMax))
-				} else {
-					m.ui.cover.pauseSweep(time.Minute)
-				}
+				m.pauseCoverSweepForRateLimit(r.err)
 			}
 			continue
 		}

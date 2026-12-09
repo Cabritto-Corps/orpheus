@@ -41,18 +41,43 @@ const (
 )
 
 type imgCache struct {
-	mu               sync.RWMutex
-	imgs             *cache.LRU[string, image.Image]
-	covers           *cache.LRU[coverKey, string]
-	encoded          map[string]string
-	inflight         map[string]struct{}
-	failedAt         map[string]time.Time
-	rendering        map[coverKey]chan struct{}
-	protocol         imageProtocol
-	protocolExplicit bool
-	overlay          overlayState
-	coverKeysByURL   map[string]map[coverKey]struct{}
-	pinned           map[string]struct{}
+	mu                          sync.RWMutex
+	imgs                        *cache.LRU[string, image.Image]
+	covers                      *cache.LRU[coverKey, string]
+	encoded                     map[string]string
+	inflight                    map[string]struct{}
+	failedAt                    map[string]time.Time
+	rendering                   map[coverKey]chan struct{}
+	protocol                    imageProtocol
+	protocolExplicit            bool
+	overlay                     overlayState
+	terminalBGRevision          uint64
+	terminalBGDeliveredRevision uint64
+	terminalBGTarget            string
+	coverKeysByURL              map[string]map[coverKey]struct{}
+	pinned                      map[string]struct{}
+}
+
+func (c *imgCache) queueTerminalBG(spec string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.terminalBGRevision++
+	c.terminalBGTarget = spec
+	if spec == "" {
+		c.terminalBGDeliveredRevision = c.terminalBGRevision
+		return false
+	}
+	return true
+}
+
+func (c *imgCache) deliverLatestTerminalBG() (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.terminalBGDeliveredRevision == c.terminalBGRevision || c.terminalBGTarget == "" {
+		return "", false
+	}
+	c.terminalBGDeliveredRevision = c.terminalBGRevision
+	return c.terminalBGTarget, true
 }
 
 func imageStyleOrDefault(style string) string {
@@ -285,7 +310,7 @@ func (c *imgCache) beginLoad(url string) bool {
 	return true
 }
 
-func (c *imgCache) shouldQueueLoad(url string) bool {
+func (c *imgCache) shouldQueueLoadWithCooldown(url string, cooldown time.Duration) bool {
 	c.mu.RLock()
 	if url == "" {
 		c.mu.RUnlock()
@@ -304,41 +329,11 @@ func (c *imgCache) shouldQueueLoad(url string) bool {
 	if !failed {
 		return true
 	}
-	if time.Since(t) < imageFetchFailCooldown {
+	if time.Since(t) < cooldown {
 		return false
 	}
 	c.mu.Lock()
-	if t2, ok := c.failedAt[url]; ok && time.Since(t2) >= imageFetchFailCooldown {
-		delete(c.failedAt, url)
-	}
-	c.mu.Unlock()
-	return true
-}
-
-func (c *imgCache) shouldQueuePriorityLoad(url string) bool {
-	c.mu.RLock()
-	if url == "" {
-		c.mu.RUnlock()
-		return false
-	}
-	if _, ok := c.imgs.Peek(url); ok && c.hasKittyEncodingLocked(url) {
-		c.mu.RUnlock()
-		return false
-	}
-	if _, ok := c.inflight[url]; ok {
-		c.mu.RUnlock()
-		return false
-	}
-	t, failed := c.failedAt[url]
-	c.mu.RUnlock()
-	if !failed {
-		return true
-	}
-	if time.Since(t) < imageFetchPriorityFailCooldown {
-		return false
-	}
-	c.mu.Lock()
-	if t2, ok := c.failedAt[url]; ok && time.Since(t2) >= imageFetchPriorityFailCooldown {
+	if t2, ok := c.failedAt[url]; ok && time.Since(t2) >= cooldown {
 		delete(c.failedAt, url)
 	}
 	c.mu.Unlock()
@@ -572,6 +567,9 @@ func detectImageProtocol(getenv func(string) string) imageProtocol {
 }
 
 func detectTerminalImageProtocol(getenv func(string) string) imageProtocol {
+	if getenv("NO_COLOR") != "" {
+		return imageProtocolNone
+	}
 	term := strings.ToLower(getenv("TERM"))
 	termProgram := strings.ToLower(getenv("TERM_PROGRAM"))
 	if strings.TrimSpace(getenv("KITTY_WINDOW_ID")) != "" {

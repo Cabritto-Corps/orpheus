@@ -14,6 +14,13 @@ import (
 
 type keyMap struct {
 	Tab           key.Binding
+	TabPrev       key.Binding
+	Tab1          key.Binding
+	Tab2          key.Binding
+	Tab3          key.Binding
+	Tab4          key.Binding
+	Tab5          key.Binding
+	JumpContext   key.Binding
 	PlayPause     key.Binding
 	Next          key.Binding
 	Prev          key.Binding
@@ -34,25 +41,34 @@ type keyMap struct {
 	QueueUp       key.Binding
 	QueueDown     key.Binding
 	QueueJump     key.Binding
+	QueueAdd      key.Binding
 	QueueRemove   key.Binding
+	QueueClear    key.Binding
 	QueueMoveUp   key.Binding
 	QueueMoveDown key.Binding
 }
 
 func newKeys() keyMap {
 	return keyMap{
-		Tab:       key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "switch tab")),
-		PlayPause: key.NewBinding(key.WithKeys(" "), key.WithHelp("space", "play/pause")),
-		Next:      key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "next")),
-		Prev:      key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "prev")),
-		Shuffle:   key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "shuffle")),
-		Loop:      key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "repeat")),
-		VolUp:     key.NewBinding(key.WithKeys("+", "="), key.WithHelp("+", "vol+")),
-		VolDown:   key.NewBinding(key.WithKeys("-"), key.WithHelp("-", "vol-")),
-		SeekBack:  key.NewBinding(key.WithKeys("left"), key.WithHelp("←", "-5s")),
-		SeekFwd:   key.NewBinding(key.WithKeys("right"), key.WithHelp("→", "+5s")),
-		Refresh:   key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
-		Filter:    key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search")),
+		Tab:         key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "switch tab")),
+		TabPrev:     key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "prev tab")),
+		Tab1:        key.NewBinding(key.WithKeys("1"), key.WithHelp("1", "playlists")),
+		Tab2:        key.NewBinding(key.WithKeys("2"), key.WithHelp("2", "albums")),
+		Tab3:        key.NewBinding(key.WithKeys("3"), key.WithHelp("3", "recents")),
+		Tab4:        key.NewBinding(key.WithKeys("4"), key.WithHelp("4", "search")),
+		Tab5:        key.NewBinding(key.WithKeys("5"), key.WithHelp("5", "player")),
+		JumpContext: key.NewBinding(key.WithKeys("g"), key.WithHelp("g", "jump to album/artist")),
+		PlayPause:   key.NewBinding(key.WithKeys(" "), key.WithHelp("space", "play/pause")),
+		Next:        key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "next")),
+		Prev:        key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "prev")),
+		Shuffle:     key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "shuffle")),
+		Loop:        key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "repeat")),
+		VolUp:       key.NewBinding(key.WithKeys("+", "="), key.WithHelp("+", "vol+")),
+		VolDown:     key.NewBinding(key.WithKeys("-"), key.WithHelp("-", "vol-")),
+		SeekBack:    key.NewBinding(key.WithKeys("left"), key.WithHelp("←", "-5s")),
+		SeekFwd:     key.NewBinding(key.WithKeys("right"), key.WithHelp("→", "+5s")),
+		Refresh:     key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
+		Filter:      key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search")),
 		// Ctrl+L is swallowed by some terminal emulators as a redraw command;
 		// keep it as an alias but offer Ctrl+F and F3 as reliable alternatives.
 		Search:        key.NewBinding(key.WithKeys("ctrl+f", "ctrl+l", "f3"), key.WithHelp("ctrl+f", "open Search tab")),
@@ -60,26 +76,15 @@ func newKeys() keyMap {
 		Select:        key.NewBinding(key.WithKeys("enter", "return"), key.WithHelp("enter", "play")),
 		CloseModal:    key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "close")),
 		Quit:          key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
-		QueueUp:       key.NewBinding(key.WithKeys("up"), key.WithHelp("↑", "queue up")),
-		QueueDown:     key.NewBinding(key.WithKeys("down"), key.WithHelp("↓", "queue down")),
+		QueueUp:       key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑", "queue up")),
+		QueueDown:     key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓", "queue down")),
 		QueueJump:     key.NewBinding(key.WithKeys("enter", "return"), key.WithHelp("enter", "play from queue")),
+		QueueAdd:      key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "queue track")),
 		QueueRemove:   key.NewBinding(key.WithKeys("x", "d"), key.WithHelp("x", "remove from queue")),
+		QueueClear:    key.NewBinding(key.WithKeys("X"), key.WithHelp("X", "clear queue")),
 		QueueMoveUp:   key.NewBinding(key.WithKeys("["), key.WithHelp("[", "move queue entry up")),
 		QueueMoveDown: key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "move queue entry down")),
 		Settings:      key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "settings")),
-	}
-}
-
-func (k keyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Tab, k.Select, k.PlayPause, k.Next, k.Prev, k.Shuffle, k.Loop, k.Filter, k.Search, k.ToggleHelp, k.Settings, k.Quit}
-}
-
-func (k keyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{
-		{k.Tab, k.Select, k.CloseModal, k.Refresh, k.Filter, k.Search},
-		{k.PlayPause, k.Next, k.Prev, k.Shuffle, k.Loop, k.VolUp, k.VolDown},
-		{k.QueueUp, k.QueueDown, k.QueueJump, k.QueueRemove, k.QueueMoveUp, k.QueueMoveDown},
-		{k.SeekBack, k.SeekFwd, k.ToggleHelp, k.Settings, k.Quit},
 	}
 }
 
@@ -105,6 +110,13 @@ var actionRegistry = []actionMeta{
 	{"seek_back", "Playback", "seek back", "seek back", func(k keyMap) key.Binding { return k.SeekBack }, func(m *keyMap, keys []string) { m.SeekBack = overrideBinding(m.SeekBack, keys) }},
 	{"seek_fwd", "Playback", "seek forward", "seek forward", func(k keyMap) key.Binding { return k.SeekFwd }, func(m *keyMap, keys []string) { m.SeekFwd = overrideBinding(m.SeekFwd, keys) }},
 	{"tab", "Navigation", "switch tab", "switch tab", func(k keyMap) key.Binding { return k.Tab }, func(m *keyMap, keys []string) { m.Tab = overrideBinding(m.Tab, keys) }},
+	{"tab_prev", "Navigation", "previous tab", "prev tab", func(k keyMap) key.Binding { return k.TabPrev }, func(m *keyMap, keys []string) { m.TabPrev = overrideBinding(m.TabPrev, keys) }},
+	{"tab_1", "Navigation", "playlists tab", "playlists tab", func(k keyMap) key.Binding { return k.Tab1 }, func(m *keyMap, keys []string) { m.Tab1 = overrideBinding(m.Tab1, keys) }},
+	{"tab_2", "Navigation", "albums tab", "albums tab", func(k keyMap) key.Binding { return k.Tab2 }, func(m *keyMap, keys []string) { m.Tab2 = overrideBinding(m.Tab2, keys) }},
+	{"tab_3", "Navigation", "recents tab", "recents tab", func(k keyMap) key.Binding { return k.Tab3 }, func(m *keyMap, keys []string) { m.Tab3 = overrideBinding(m.Tab3, keys) }},
+	{"tab_4", "Navigation", "search tab", "search tab", func(k keyMap) key.Binding { return k.Tab4 }, func(m *keyMap, keys []string) { m.Tab4 = overrideBinding(m.Tab4, keys) }},
+	{"tab_5", "Navigation", "player tab", "player tab", func(k keyMap) key.Binding { return k.Tab5 }, func(m *keyMap, keys []string) { m.Tab5 = overrideBinding(m.Tab5, keys) }},
+	{"jump_context", "Navigation", "jump to album/artist", "album / artist", func(k keyMap) key.Binding { return k.JumpContext }, func(m *keyMap, keys []string) { m.JumpContext = overrideBinding(m.JumpContext, keys) }},
 	{"refresh", "Navigation", "refresh library", "refresh library", func(k keyMap) key.Binding { return k.Refresh }, func(m *keyMap, keys []string) { m.Refresh = overrideBinding(m.Refresh, keys) }},
 	{"filter", "Navigation", "search filter", "search filter", func(k keyMap) key.Binding { return k.Filter }, func(m *keyMap, keys []string) { m.Filter = overrideBinding(m.Filter, keys) }},
 	{"search", "Navigation", "open Search tab", "open Search tab", func(k keyMap) key.Binding { return k.Search }, func(m *keyMap, keys []string) { m.Search = overrideBinding(m.Search, keys) }},
@@ -121,44 +133,30 @@ var actionRegistry = []actionMeta{
 	{"queue_up", "Queue", "queue cursor up", "cursor up", func(k keyMap) key.Binding { return k.QueueUp }, func(m *keyMap, keys []string) { m.QueueUp = overrideBinding(m.QueueUp, keys) }},
 	{"queue_down", "Queue", "queue cursor down", "cursor down", func(k keyMap) key.Binding { return k.QueueDown }, func(m *keyMap, keys []string) { m.QueueDown = overrideBinding(m.QueueDown, keys) }},
 	{"queue_jump", "Queue", "play from queue row", "play from row", func(k keyMap) key.Binding { return k.QueueJump }, func(m *keyMap, keys []string) { m.QueueJump = overrideBinding(m.QueueJump, keys) }},
+	{"queue_add", "Queue", "queue track", "queue track", func(k keyMap) key.Binding { return k.QueueAdd }, func(m *keyMap, keys []string) { m.QueueAdd = overrideBinding(m.QueueAdd, keys) }},
 	{"queue_remove", "Queue", "remove queue row", "remove row", func(k keyMap) key.Binding { return k.QueueRemove }, func(m *keyMap, keys []string) { m.QueueRemove = overrideBinding(m.QueueRemove, keys) }},
+	{"queue_clear", "Queue", "clear pending queue", "clear queue", func(k keyMap) key.Binding { return k.QueueClear }, func(m *keyMap, keys []string) { m.QueueClear = overrideBinding(m.QueueClear, keys) }},
 	{"queue_move_up", "Queue", "move queue row up", "move row up", func(k keyMap) key.Binding { return k.QueueMoveUp }, func(m *keyMap, keys []string) { m.QueueMoveUp = overrideBinding(m.QueueMoveUp, keys) }},
 	{"queue_move_down", "Queue", "move queue row down", "move row down", func(k keyMap) key.Binding { return k.QueueMoveDown }, func(m *keyMap, keys []string) { m.QueueMoveDown = overrideBinding(m.QueueMoveDown, keys) }},
 }
 
-var helpGroupsLayout = func() []struct {
-	title  string
-	action string
-	label  string
-} {
-	out := make([]struct {
-		title  string
-		action string
-		label  string
-	}, 0, len(actionRegistry))
-	for _, m := range actionRegistry {
-		out = append(out, struct {
-			title  string
-			action string
-			label  string
-		}{m.group, m.action, m.desc})
-	}
-	return out
-}()
-
 // Keys right-align at their column's edge and come from the live keyMap so rebinds reflect.
 func (m model) helpGroupLines(title string, labelWidth, colW int) []string {
 	lines := []string{m.styles.styleSectionLabel.Render(title)}
-	for _, g := range helpGroupsLayout {
-		if g.title != title {
+	for _, action := range actionRegistry {
+		if action.group != title {
 			continue
 		}
-		keys, ok := defaultKeysForAction(m.ui.keys, g.action)
+		keys, ok := defaultKeysForAction(m.ui.keys, action.action)
 		if !ok {
 			continue
 		}
-		lines = append(lines, m.styles.styleQueueTrack.Render(padCell(g.label, labelWidth))+
-			m.styles.styleTrackPopupTitle.Render(alignRight(shortKeyLabel(keys), max(0, colW-labelWidth))))
+		keyLabel := shortKeyLabel(keys)
+		keyW := lipgloss.Width(keyLabel)
+		rowLabelW := min(labelWidth, max(0, colW-keyW-1))
+		valW := max(0, colW-rowLabelW)
+		lines = append(lines, m.styles.styleQueueTrack.Render(padCell(fitCell(action.desc, rowLabelW), rowLabelW))+
+			m.styles.styleTrackPopupTitle.Render(alignRight(fitCell(keyLabel, valW), valW)))
 	}
 	return lines
 }
@@ -176,17 +174,22 @@ func helpGroupTitles() []string {
 func (m model) helpGroupedBody(contentW, availH int) string {
 	groups := helpGroupTitles()
 	labelWidth := 0
-	for _, g := range helpGroupsLayout {
-		lw := lipgloss.Width(g.label)
-		if lw > labelWidth {
+	maxKeyW := 6
+	for _, action := range actionRegistry {
+		if lw := lipgloss.Width(action.desc); lw > labelWidth {
 			labelWidth = lw
+		}
+		if keys, ok := defaultKeysForAction(m.ui.keys, action.action); ok {
+			if kw := lipgloss.Width(shortKeyLabel(keys)) + 1; kw > maxKeyW {
+				maxKeyW = kw
+			}
 		}
 	}
 	labelWidth += 4
 
 	const gutter = 4
 	colW := (contentW - (len(groups)-1)*gutter) / len(groups)
-	if colW >= labelWidth+6 {
+	if colW >= labelWidth+maxKeyW {
 		cols := make([][]string, 0, len(groups))
 		for _, title := range groups {
 			cols = append(cols, m.helpGroupLines(title, labelWidth, colW))
@@ -198,7 +201,7 @@ func (m model) helpGroupedBody(contentW, availH int) string {
 	}
 
 	// Stacked fallback for narrow terminals.
-	labelWidth = min(labelWidth, max(8, contentW-7))
+	labelWidth = min(labelWidth, max(8, contentW-maxKeyW))
 	parts := make([]string, 0, len(groups))
 	for _, title := range groups {
 		parts = append(parts, strings.Join(m.helpGroupLines(title, labelWidth, contentW), "\n"))

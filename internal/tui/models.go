@@ -78,6 +78,7 @@ type transportModel struct {
 	onSongChange            string
 	lastPlayedID            string
 	playbackErr             error
+	playbackErrTerminal     bool
 	songChangeInFlight      *atomic.Bool
 }
 
@@ -89,8 +90,11 @@ type browseModel struct {
 	// filterRestorable: bubbles resets the cursor to the top on filter open
 	// and never puts it back on cancel — / then esc would snap the preview
 	// art to another item otherwise.
-	filterRestorable bool
-	filterSavedIdx   int
+	filterRestorable       bool
+	filterSavedIdx         int
+	filterSavedRecent      trackItem
+	filterSavedRecentID    string
+	filterSavedRecentValid bool
 	// librarySettled: first library load resolved, success or failure.
 	// Refreshes must never re-blank the panels.
 	librarySettled          bool
@@ -119,6 +123,7 @@ type searchModel struct {
 
 type uiModel struct {
 	activeTab               tab
+	terminalBG              terminalBGState
 	helpOpen                bool
 	authLoginURL            string
 	authLoginOpen           bool
@@ -153,6 +158,7 @@ type uiModel struct {
 	artistChoiceLoading     bool
 	artistChoiceErr         error
 	artistChoiceReq         int
+	contextJumpReqToken     int
 	width                   int
 	height                  int
 	nerdFonts               bool
@@ -281,22 +287,5 @@ type settingsModel struct {
 	restartRequiredCache     bool
 	saveErr                  string
 }
-
-var settingsKeyActions = func() []struct {
-	action string
-	label  string
-} {
-	out := make([]struct {
-		action string
-		label  string
-	}, 0, len(actionRegistry))
-	for _, m := range actionRegistry {
-		out = append(out, struct {
-			action string
-			label  string
-		}{m.action, m.label})
-	}
-	return out
-}()
 
 var settingsThemeOrder = themeRegistryNames()

@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	forkspotify "github.com/elxgy/go-librespot"
 
+	"orpheus/internal/config"
 	"orpheus/internal/tui"
 )
 
@@ -191,6 +192,12 @@ func TestIsStoredCredentialRejection(t *testing.T) {
 	if isStoredCredentialRejection(errors.New("connection refused")) {
 		t.Fatal("network errors should not trigger credential deletion")
 	}
+	if isStoredCredentialRejection(context.DeadlineExceeded) {
+		t.Fatal("timeouts must not trigger credential deletion")
+	}
+	if isStoredCredentialRejection(errors.New("dealer message channel closed")) {
+		t.Fatal("dealer loss must not trigger credential deletion")
+	}
 }
 
 func TestRequiresSpotifyReauthOnlyForRejectedRefreshTokens(t *testing.T) {
@@ -207,5 +214,54 @@ func TestRequiresSpotifyReauthOnlyForRejectedRefreshTokens(t *testing.T) {
 		if requiresSpotifyReauth(errors.New(message)) {
 			t.Errorf("transient failure %q must not trigger a new login", message)
 		}
+	}
+}
+
+func TestBuildLibrespotConfigPropagatesLoadedAudioSettings(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+	t.Setenv("ORPHEUS_CONFIG_DIR", tmp)
+	cfgPath := filepath.Join(tmp, "config.json")
+	t.Setenv("orpheus_config_file", cfgPath)
+	t.Setenv("orpheus_audio_backend", "alsa")
+	t.Setenv("orpheus_audio_device", "hw:0,0")
+	t.Setenv("orpheus_normalisation_pregain", "-3.5")
+
+	if err := os.WriteFile(cfgPath, []byte(`{
+		"audio": {
+			"bitrate": 320,
+			"disable_autoplay": true,
+			"normalisation_enabled": false,
+			"normalisation_use_album_gain": true
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv() error = %v", err)
+	}
+	got := buildLibrespotConfig(cfg)
+	if got.Bitrate != 320 {
+		t.Fatalf("Bitrate = %d, want 320", got.Bitrate)
+	}
+	if got.AudioBackend != "alsa" {
+		t.Fatalf("AudioBackend = %q, want alsa", got.AudioBackend)
+	}
+	if got.AudioDevice != "hw:0,0" {
+		t.Fatalf("AudioDevice = %q, want hw:0,0", got.AudioDevice)
+	}
+	if !got.DisableAutoplay {
+		t.Fatal("DisableAutoplay = false, want true")
+	}
+	if got.NormalisationEnabled {
+		t.Fatal("NormalisationEnabled = true, want false")
+	}
+	if !got.NormalisationUseAlbumGain {
+		t.Fatal("NormalisationUseAlbumGain = false, want true")
+	}
+	if got.NormalisationPregain != -3.5 {
+		t.Fatalf("NormalisationPregain = %v, want -3.5", got.NormalisationPregain)
 	}
 }

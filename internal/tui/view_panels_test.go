@@ -89,11 +89,17 @@ func TestPlaceholderArtMatchesCoverShell(t *testing.T) {
 	}
 }
 
-func TestAlbumPanelShowsRateLimitHint(t *testing.T) {
+func TestAlbumRateLimitHintUsesSharedErrorStrip(t *testing.T) {
 	m := testListModel()
+	m.browse.librarySettled = true
+	m.ui.activeTab = tabAlbums
+	m.ui.width = 80
 	m.browse.playlistsErr = &spotify.RateLimitError{RetryAfter: 4 * time.Hour}
 	out := m.albumBrowserPanel(80, 20)
-	if !strings.Contains(out, "retry in about") {
-		t.Errorf("album panel hides the rate-limit hint: %q", out)
+	if strings.Contains(out, "retry in about") {
+		t.Errorf("album body repeats the shared rate-limit message: %q", out)
+	}
+	if strip := m.errorStripView(); !strings.Contains(strip, "retry in about") {
+		t.Errorf("shared album strip hides the rate-limit hint: %q", strip)
 	}
 }

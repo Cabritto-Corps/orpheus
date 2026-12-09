@@ -33,67 +33,185 @@ const (
 var version = "dev"
 
 func main() {
-	if len(os.Args) >= 2 && (os.Args[1] == "--version" || os.Args[1] == "-v" || os.Args[1] == "version") {
+	if exitCode := runCommand(os.Args[1:]); exitCode != 0 {
+		os.Exit(exitCode)
+	}
+}
+
+const usageText = `Usage: orpheus [command]
+
+Commands:
+  (no command)   Start the Spotify player
+  librespot      Start the Spotify player
+  auth login     Sign in to the Spotify Web API catalog
+  check          Check local setup and Spotify API access
+  help           Show this help
+
+Options:
+  -h, --help     Show this help
+  -v, --version  Print the version
+`
+
+func runCommand(args []string) int {
+	if len(args) == 0 {
+		return runPlayerCommand()
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		if len(args) != 1 {
+			return invalidCommand("unexpected arguments after help")
+		}
+		printUsage(os.Stdout)
+		return 0
+	case "--version", "-v", "version":
+		if len(args) != 1 {
+			return invalidCommand("unexpected arguments after version")
+		}
 		fmt.Printf("orpheus %s\n", version)
-		return
+		return 0
+	case "librespot":
+		if len(args) != 1 {
+			return invalidCommand("unexpected arguments after librespot")
+		}
+		return runPlayerCommand()
+	case "auth":
+		if len(args) == 2 && args[1] == "login" {
+			return runAuthLoginCommand()
+		}
+		if len(args) == 2 && isHelpArgument(args[1]) {
+			printUsage(os.Stdout)
+			return 0
+		}
+		return invalidCommand("unknown auth subcommand")
+	case "check":
+		if len(args) == 2 && isHelpArgument(args[1]) {
+			printUsage(os.Stdout)
+			return 0
+		}
+		if len(args) != 1 {
+			return invalidCommand("unexpected arguments after check")
+		}
+		return runCheckCommand()
+	default:
+		if strings.HasPrefix(args[0], "-") {
+			return invalidCommand("unknown option")
+		}
+		return invalidCommand("unknown command")
+	}
+}
+
+func isHelpArgument(argument string) bool {
+	return argument == "help" || argument == "-h" || argument == "--help"
+}
+
+func printUsage(destination *os.File) {
+	_, _ = fmt.Fprint(destination, usageText)
+}
+
+func invalidCommand(message string) int {
+	fmt.Fprintf(os.Stderr, "orpheus: %s\n\n", message)
+	printUsage(os.Stderr)
+	return 2
+}
+
+func runPlayerCommand() int {
+	if err := runLibrespotTUI(); err != nil {
+		fmt.Fprintln(os.Stderr, "orpheus: "+err.Error())
+		return 1
+	}
+	return 0
+}
+
+func runAuthLoginCommand() int {
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		slog.Error("startup configuration failed", "error", err)
+		return 1
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	completed, err := tui.RunAuthLogin(ctx, cfg)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, "orpheus auth login: "+err.Error())
+		return 1
+	}
+	if completed {
+		fmt.Println("Spotify login complete. Run orpheus to start Orpheus.")
+	}
+	return 0
+}
+
+func runCheckCommand() int {
+	cfg, err := config.LoadFromEnv()
+	for _, warning := range config.Warnings() {
+		fmt.Fprintf(os.Stderr, "check: config warning: %s\n", warning)
+	}
+	if err != nil {
+		slog.Error("startup configuration failed", "error", err)
+		return 1
 	}
 
-	if len(os.Args) < 2 || os.Args[1] == "librespot" {
-		if err := runLibrespotTUI(); err != nil {
-			fmt.Fprintln(os.Stderr, "orpheus: "+err.Error())
-			os.Exit(1)
-		}
-		return
+	configDir, err := config.DefaultConfigDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "check: config directory: unable to resolve: %v\n", inspectionCause(err))
+		return 1
 	}
+	fmt.Fprintln(os.Stderr, "check: local credential files (presence does not confirm validity or playback readiness)")
+	catalogCredentialPresent, err := reportCredentialPresence("catalog", "token.json", cfg.TokenPath)
+	if err != nil {
+		return 1
+	}
+	if _, err := reportCredentialPresence("playback", "state.json", filepath.Join(configDir, "state.json")); err != nil {
+		return 1
+	}
+	if !catalogCredentialPresent {
+		fmt.Fprintln(os.Stderr, "check: catalog API checks skipped; run orpheus auth login first")
+		return 1
+	}
+	if err := cfg.ValidateForAuth(); err != nil {
+		fmt.Fprintln(os.Stderr, "orpheus check: "+err.Error())
+		return 1
+	}
+	authManager, err := auth.NewPKCEManager(cfg, auth.NewFileTokenStore(cfg.TokenPath))
+	if err != nil {
+		slog.Error("oauth setup failed", "error", err)
+		return 1
+	}
+	rootCtx, rootCancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer rootCancel()
+	oauthCtx := context.WithValue(rootCtx, oauth2.HTTPClient, oauthHTTPClient())
+	token, err := ensureUsableTokenWithRetry(oauthCtx, authManager)
+	if err != nil {
+		slog.Error("failed to load token; run orpheus auth login first", "error", err)
+		return 1
+	}
+	runCheck(oauthCtx, authManager, token, cfg)
+	return 0
+}
 
-	if len(os.Args) >= 3 && os.Args[1] == "auth" && os.Args[2] == "login" {
-		cfg, err := config.LoadFromEnv()
-		if err != nil {
-			slog.Error("startup configuration failed", "error", err)
-			os.Exit(1)
-		}
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer cancel()
-		completed, err := tui.RunAuthLogin(ctx, cfg)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			fmt.Fprintln(os.Stderr, "orpheus auth login: "+err.Error())
-			os.Exit(1)
-		}
-		if completed {
-			fmt.Println("Spotify login complete. Run orpheus to start Orpheus.")
-		}
-		return
+func reportCredentialPresence(kind, name, path string) (bool, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "  %s %s: missing\n", kind, name)
+		return false, nil
 	}
-	if len(os.Args) >= 2 && os.Args[1] == "auth" {
-		slog.Error("unknown auth command", "usage", "orpheus auth login")
-		os.Exit(1)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  %s %s: unable to inspect: %v\n", kind, name, inspectionCause(err))
+		return false, err
 	}
-	if len(os.Args) >= 2 && os.Args[1] == "check" {
-		cfg, err := config.LoadFromEnv()
-		if err != nil {
-			slog.Error("startup configuration failed", "error", err)
-			os.Exit(1)
-		}
-		if err := cfg.ValidateForAuth(); err != nil {
-			fmt.Fprintln(os.Stderr, "orpheus check: "+err.Error())
-			os.Exit(1)
-		}
-		authManager, err := auth.NewPKCEManager(cfg, auth.NewFileTokenStore(cfg.TokenPath))
-		if err != nil {
-			slog.Error("oauth setup failed", "error", err)
-			os.Exit(1)
-		}
-		rootCtx, rootCancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer rootCancel()
-		oauthCtx := context.WithValue(rootCtx, oauth2.HTTPClient, oauthHTTPClient())
-		token, err := ensureUsableTokenWithRetry(oauthCtx, authManager)
-		if err != nil {
-			slog.Error("failed to load token; run orpheus auth login first", "error", err)
-			os.Exit(1)
-		}
-		runCheck(oauthCtx, authManager, token, cfg)
-		return
+	if !info.Mode().IsRegular() {
+		fmt.Fprintf(os.Stderr, "  %s %s: not a regular file\n", kind, name)
+		return false, nil
 	}
+	fmt.Fprintf(os.Stderr, "  %s %s: present\n", kind, name)
+	return true, nil
+}
+
+func inspectionCause(err error) error {
+	if pathErr, ok := errors.AsType[*os.PathError](err); ok {
+		return pathErr.Err
+	}
+	return err
 }
 
 func oauthHTTPClient() *http.Client {
@@ -321,15 +439,11 @@ func runLibrespotTUI() (err error) {
 	logger := &librespot.LogrusAdapter{Log: logrus.NewEntry(log)}
 	log.SetReportCaller(false)
 
-	librespotCfg := librespot.DefaultConfig()
-	if cfg.DeviceName != "" {
-		librespotCfg.DeviceName = cfg.DeviceName
-	}
-	librespotCfg.AudioCacheEnabled = cfg.AudioCacheEnabled
-	librespotCfg.AudioCacheSizeMB = cfg.AudioCacheSizeMB
-	librespotCfg.AudioCacheDir = cfg.AudioCacheDir
-	if cfg.Crossfade && cfg.CrossfadeSeconds > 0 {
-		librespotCfg.CrossfadeSeconds = cfg.CrossfadeSeconds
+	var librespotCfg *librespot.Config
+	if cfgErr == nil {
+		librespotCfg = buildLibrespotConfig(cfg)
+	} else {
+		librespotCfg = librespot.DefaultConfig()
 	}
 
 	playbackStateCh := make(chan *librespot.PlaybackStateUpdate, 32)
@@ -367,10 +481,8 @@ func runLibrespotTUI() (err error) {
 	} else {
 		oauthCtx := context.WithValue(ctx, oauth2.HTTPClient, oauthHTTPClient())
 		baseTS := authMgr.TokenSource(oauthCtx, token)
-		ts := auth.NewNotifyingTokenSourceWithInitial(baseTS, func(t *oauth2.Token) {
-			if saveErr := authMgr.SaveToken(t); saveErr != nil {
-				slog.Warn("failed saving refreshed spotify token", "error", saveErr)
-			}
+		ts := auth.NewPersistingTokenSource(baseTS, authMgr.SaveToken, func(saveErr error) {
+			slog.Warn("failed saving refreshed spotify token", "error", auth.RedactTokenError(saveErr, token.AccessToken, token.RefreshToken))
 		}, token.AccessToken)
 		spotifyClient := spotify.NewClient(oauthCtx, ts)
 		catalog = spotify.NewService(spotifyClient, spotify.Options{
@@ -406,6 +518,33 @@ func runLibrespotTUI() (err error) {
 		return err
 	}
 	return nil
+}
+
+func buildLibrespotConfig(cfg config.Config) *librespot.Config {
+	librespotCfg := librespot.DefaultConfig()
+	if cfg.DeviceName != "" {
+		librespotCfg.DeviceName = cfg.DeviceName
+	}
+	if cfg.AudioBitrate != 0 {
+		librespotCfg.Bitrate = cfg.AudioBitrate
+	}
+	if cfg.AudioBackend != "" {
+		librespotCfg.AudioBackend = cfg.AudioBackend
+	}
+	if cfg.AudioDevice != "" {
+		librespotCfg.AudioDevice = cfg.AudioDevice
+	}
+	librespotCfg.DisableAutoplay = cfg.DisableAutoplay
+	librespotCfg.NormalisationEnabled = cfg.AudioNormalisationEnabled
+	librespotCfg.NormalisationUseAlbumGain = cfg.AudioNormalisationUseAlbumGain
+	librespotCfg.NormalisationPregain = cfg.AudioNormalisationPregain
+	librespotCfg.AudioCacheEnabled = cfg.AudioCacheEnabled
+	librespotCfg.AudioCacheSizeMB = cfg.AudioCacheSizeMB
+	librespotCfg.AudioCacheDir = cfg.AudioCacheDir
+	if cfg.Crossfade && cfg.CrossfadeSeconds > 0 {
+		librespotCfg.CrossfadeSeconds = cfg.CrossfadeSeconds
+	}
+	return librespotCfg
 }
 
 func requiresSpotifyReauth(err error) bool {

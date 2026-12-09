@@ -1,7 +1,9 @@
 package librespot
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	golibrespot "github.com/elxgy/go-librespot"
 	"github.com/elxgy/go-librespot/player"
@@ -188,5 +190,59 @@ func TestClearPrefetchPendingStaleGenerationKeepsMark(t *testing.T) {
 	p.clearPrefetchPending(id, 2)
 	if p.hasPrefetchPending(id) {
 		t.Fatal("expected pending to be cleared by the matching generation")
+	}
+}
+
+func TestCachePromotionPreservesStagedAtTTL(t *testing.T) {
+	u1, u2 := makeTrackURI(21), makeTrackURI(22)
+	pl := newPipeBackedPlayer(t)
+	p, _ := newSkipTestPlayer(t, pl, []string{u1, u2})
+	p.prefetchJobs = make(chan prefetchJob, 4)
+
+	id1 := mustID(u1)
+	id2 := mustID(u2)
+	s1, _ := newSkipTestStream(t, u1, 60_000)
+	s2, src2 := newSkipTestStream(t, u2, 60_000)
+	s1.RequestedId = id1
+	s2.RequestedId = id2
+
+	if !p.state.tracks.GoStart(context.Background()) {
+		t.Fatal("expected GoStart to select u1")
+	}
+	p.syncPlayerTrackState(p.state.tracks, nil)
+	p.primaryStream = s1
+
+	origStagedAt := time.Now().Add(-10 * time.Minute)
+	if !p.putTransitionCachedStreamAt(id2, s2, origStagedAt) {
+		t.Fatal("expected s2 to enter transitionCache")
+	}
+
+	// Simulate an in-flight outputSecondary blocking initial promotion, then clearing.
+	blocker, _ := newSkipTestStream(t, u1, 60_000)
+	p.outputOpMu.Lock()
+	p.outputSecondary = blocker
+	p.outputOpMu.Unlock()
+
+	if p.stageSecondaryStreamAt(s2, origStagedAt) {
+		t.Fatal("expected stageSecondaryStreamAt to fail while outputSecondary is occupied")
+	}
+	if p.secondaryStream != nil || !p.secondaryStreamStagedAt.IsZero() {
+		t.Fatalf("failed stageSecondaryStreamAt must not mutate owner secondary state: stream=%v stagedAt=%v", p.secondaryStream, p.secondaryStreamStagedAt)
+	}
+
+	p.outputOpMu.Lock()
+	p.outputSecondary = nil
+	p.outputOpMu.Unlock()
+
+	// Promoting from transitionCache via prefetchNext must preserve origStagedAt.
+	p.prefetchNext(context.Background())
+	if p.secondaryStream != s2 {
+		t.Fatalf("expected s2 to be promoted from transitionCache, got %v", p.secondaryStream)
+	}
+	if !p.secondaryStreamStagedAt.Equal(origStagedAt) {
+		t.Fatalf("secondaryStreamStagedAt = %v, want preserved %v", p.secondaryStreamStagedAt, origStagedAt)
+	}
+	if src2.isClosed() {
+		t.Fatal("promoted cached stream must remain open")
 	}
 }

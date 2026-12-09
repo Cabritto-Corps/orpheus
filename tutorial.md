@@ -1,40 +1,41 @@
-# Configuration
+# First-time setup
 
-**You need spotify premium to configure this**
+Orpheus needs Spotify Premium for playback and your own Spotify developer app for catalog access. It uses two sign-ins: a PKCE Web API login saved as `token.json`, and a separate playback-engine login saved as `state.json`. A public Spotify desktop Client ID caused rate-limit and performance problems, so these flows cannot be combined behind a shared public ID.
 
-1. Download latest release from [the releases page](https://github.com/Cabritto-Corps/orpheus/releases) or compile the source code yourself. The release tarball contains a binary named `orpheus`; verify the install with `./orpheus --version`, which prints the release it was built from
+## 1. Install and check the binary
 
-2. Go into [spotify developer dashboard](https://developer.spotify.com/dashboard/) and create an app with the following informations:
+Download the latest release from the [releases page](https://github.com/Cabritto-Corps/orpheus/releases) or build from source. Check the installed version with `orpheus --version` (`-v` and `version` are aliases). The installer puts starter files in the platform config directory; see [configuration](docs/config.md#config-directory-and-files) for Linux, macOS, XDG, and `ORPHEUS_CONFIG_DIR` paths.
 
-- App name: *Any name you want*
-- Redirect URI: <http://127.0.0.1:8989/callback>
-- APIs used: WEB API, WEB Playback SDK
-- image for reference:
+## 2. Create a Spotify app
+
+Open the [Spotify developer dashboard](https://developer.spotify.com/dashboard/) and create an app:
+
+- App name: any name you want
+- Redirect URI: `http://127.0.0.1:8989/callback`
+- APIs: Web API and Web Playback SDK
 
 ![app information](assets/app_information.png)
 
-1. Then go into **User Management** and add yourself as a user to the app using the email address on your Spotify account. In Development Mode, only users listed here can authorize the app (up to 5 users).
+In **User Management**, add the email address on your Spotify account. In Development Mode, only listed users can authorize the app.
 
 ![add user](assets/user_management.png)
 
-1. After that, copy the client ID from the basic information tab
+## 3. Enter your Client ID and authorize the Web API
 
-2. Create a `.env` file containing the line below, replacing the client ID with your own. For a globally installed `orpheus` (e.g. on your `PATH`), put it at `~/.config/orpheus/.env` so it loads from any working directory. Otherwise place it next to the executable (the current directory is checked first). See [the configuration files doc](docs/config.md) for the full loading order and every available option.
+Copy the app's Client ID. Start `orpheus`; if no Client ID or usable catalog token exists, the in-app setup guides you through entering it and authorizing the Web API. You can also set it yourself in `.env`:
 
-```bash
+```sh
 SPOTIFY_CLIENT_ID=your_client_id_here
 ```
 
-1. Now run ```./orpheus auth login```, this will give a local link for authorization via the browser (using the client ID you just created)
+The current-directory `.env` is checked before the config-directory `.env`. Orpheus can save the Client ID from in-app setup while preserving other lines in the selected file. For manual Web API authorization, run `orpheus auth login`.
 
-2. Run `./orpheus`. The Web API login provides library access; playback uses go-librespot's separate Spotify sign-in and saves its own credentials. If playback authentication fails, library browsing may still be available, but playback will not work until that sign-in succeeds.
+## 4. Sign in to playback
 
-3. Press `?` to see keybinds, or `o` → Keybinds to change them. `ctrl+f` opens
-   Spotify Search (`ctrl+l` and `f3` are aliases); `/` filters the current library
-   list. In Search, type a query, use `↑` / `↓` to browse, and `enter` to play a
-   song without leaving the results. Switch to Player with `tab` when needed.
+On the first player connection, complete the separate playback-engine sign-in shown by Orpheus. It saves its own playback session in `state.json`. The catalog and playback sign-ins are independent; a successful catalog login alone does not make playback ready.
 
-   When testing source changes, run `make build` and restart `./orpheus`, not an
-   older installed binary.
+## 5. Use the player
 
-4. Enjoy the music!
+Press `?` to see the active key bindings or `o` → **Keybinds** to change them. `ctrl+f` opens Spotify Search (`ctrl+l` and `f3` are aliases); `/` filters the current library list. In Search, type a query, use `↑` / `↓` to browse, and `enter` to play without leaving results. `tab` switches tabs. `orpheus check` reports local configuration warnings, credential-file presence, and catalog API access when a token exists; it does not validate playback-session readiness.
+
+When testing source changes, run `make build` and restart the binary from the checkout rather than an older installed executable. See [configuration](docs/config.md) for settings, environment variables, and key bindings.

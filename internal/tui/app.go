@@ -81,7 +81,9 @@ func (p playlistItem) Description() string {
 }
 
 type trackItem struct {
-	item spotify.QueueItem
+	item          spotify.QueueItem
+	occurrence    int
+	hasOccurrence bool
 }
 
 type searchResultItem struct {
@@ -89,26 +91,40 @@ type searchResultItem struct {
 }
 
 func (s searchResultItem) Title() string {
-	badge := strings.ToUpper(s.result.Kind)
-	if badge == "TRACK" {
-		badge = "SONG"
-	}
-	return "[" + badge + "] " + s.result.Name
+	return s.result.Name
 }
 
 func (s searchResultItem) FilterValue() string { return s.result.Name + " " + s.result.Owner }
 
 func (s searchResultItem) Description() string {
-	if s.result.Kind == "track" {
-		return s.result.Owner
-	}
-	if s.result.Kind == "artist" {
-		if len(s.result.Genres) > 0 {
-			return "artist • " + strings.Join(s.result.Genres[:min(2, len(s.result.Genres))], ", ")
+	var details []string
+	switch s.result.Kind {
+	case "track":
+		details = append(details, "song")
+		if owner := strings.TrimSpace(s.result.Owner); owner != "" {
+			details = append(details, owner)
 		}
-		return "artist"
+	case "album":
+		details = append(details, "album")
+		if owner := strings.TrimSpace(s.result.Owner); owner != "" {
+			details = append(details, owner)
+		}
+		if s.result.TrackCount > 0 {
+			tracks := "tracks"
+			if s.result.TrackCount == 1 {
+				tracks = "track"
+			}
+			details = append(details, fmt.Sprintf("%d %s", s.result.TrackCount, tracks))
+		}
+	case "artist":
+		details = append(details, "artist")
+		if len(s.result.Genres) > 0 {
+			details = append(details, strings.Join(s.result.Genres[:min(2, len(s.result.Genres))], ", "))
+		}
+	default:
+		return ""
 	}
-	return fmt.Sprintf("%s • %d tracks", s.result.Owner, s.result.TrackCount)
+	return strings.Join(details, " • ")
 }
 
 func (t trackItem) Title() string       { return t.item.Name }
@@ -296,7 +312,7 @@ func startProgram(ctx context.Context, catalog spotify.PlaylistCatalog, cfg conf
 	// session; restore on exit (the padding around the grid).
 	CaptureTerminalBG()
 	ApplyTerminalBG(m.styles.colorPage, m.styles.transparentFrame(), m.styles.colorProfile)
-	p := tea.NewProgram(m)
+	p := tea.NewProgram(m, tea.WithFilter(terminalDeliveryFilter))
 	handle := &ProgramHandle{Program: p, done: make(chan error, 1)}
 	if playbackStateCh != nil {
 		StartPlaybackStateListener(playbackStateCh, p.Send, ctx)
@@ -323,13 +339,15 @@ func (m model) Init() tea.Cmd {
 
 func keyMatches(msg tea.KeyPressMsg, b key.Binding) bool {
 	k := msg.Key()
-	// Terminals may attach lock-state modifiers (Caps/Num/Scroll Lock) to
-	// every key event. They are state, not intentional shortcut modifiers.
-	k.Mod &^= tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock
+	k.Mod = normalizeKeyModifiers(k.Mod)
 	for _, spec := range b.Keys() {
 		if matchKeySpec(k, spec) {
 			return true
 		}
 	}
 	return false
+}
+
+func normalizeKeyModifiers(mod tea.KeyMod) tea.KeyMod {
+	return mod &^ (tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock)
 }
