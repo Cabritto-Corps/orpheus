@@ -158,6 +158,7 @@ type uiModel struct {
 	artistChoiceLoading     bool
 	artistChoiceErr         error
 	artistChoiceReq         int
+	contextJumpReqToken     int
 	width                   int
 	height                  int
 	nerdFonts               bool

@@ -64,17 +64,20 @@ On Linux, missing ALSA/FLAC/Ogg/Vorbis libraries are detected with `ldd` and the
 | Repeat | cycle repeat: off → context → track | `l` |
 | Spotify Connect | the player shows up in Spotify's device picker, control it from your phone too | — |
 | **Library** | | |
-| Tabs | playlists, albums, Recents, Search and Player | `tab` |
+| Tabs | playlists, albums, Recents, Search and Player | `tab` / `shift+tab`, or `1`–`5` |
 | Recents | up to 100 tracks: current, this session, then Spotify recent plays; duplicates removed | — |
 | Track popup | open every track of a playlist / album | `space` on a row |
+| Jump to album / artist | open the album popup or artist choices for the selected or playing item | `g` |
+| Queue track | append a track to the manual queue (Search, Recents, Track popup) | `a` |
 | Search filter | filter the current list as you type; Recents matches title and artists | `/` |
 | Spotify Search | open the Search tab for tracks, albums and artists | `ctrl+f` (also `ctrl+l` / `f3`) |
 | Select / play | enter a playlist or play the selection | `enter` |
 | Refresh library | reload recents, playlists and albums | `r` |
 | **Queue** | | |
-| Queue panel | upcoming tracks with index, artist and duration | `↑` / `↓` to browse |
+| Queue panel | upcoming tracks with index, artist and duration | `↑` / `↓` or `k` / `j` to browse |
 | Play from queue | start any row | `enter` |
 | Remove row | drop a track from the queue | `x` / `d` |
+| Clear pending queue | remove all manually queued upcoming tracks (keeps playing track) | `X` |
 | Reorder | move a row up / down | `[` / `]` |
 | Auto top-up | when the queue runs out, the rest of the playlist is pulled in | — |
 | **Setup & settings** | | |
@@ -85,7 +88,7 @@ On Linux, missing ALSA/FLAC/Ogg/Vorbis libraries are detected with `ldd` and the
 | Quit | `ctrl+c` always works too | `q` |
 | **Under the hood** | | |
 | Streaming playback | real spotify streaming via go-librespot: prefetch and gapless between tracks | — |
-| Crossfade & audio cache | optional, configured in settings or the config files | — |
+| Crossfade, cache & audio | bitrate (`96`/`160`/`320`), output backend/device, normalization, crossfade, and cache via `config.json` or env (restart applies audio changes) | — |
 | Cover art | kitty image protocol with a fallback for other terminals; style is selectable in settings | — |
 | Config files | everything persists to plain files you can edit ([configuration](docs/config.md)) | — |
 

@@ -26,6 +26,8 @@ const (
 	TUICommandQueueRemove
 	TUICommandQueueReorder
 	TUICommandQueueJump
+	TUICommandQueueAdd
+	TUICommandQueueClear
 	TUICommandPlayTrack
 	TUICommandPlayStation
 	TUICommandPlayTracks
@@ -62,6 +64,8 @@ type PlaybackStateQueueEntry struct {
 	UID        string
 	Name       string
 	Artist     string
+	AlbumID    string
+	ArtistID   string
 	DurationMS int
 	ImageURL   string
 	// Queued marks manual-queue entries; context rows cannot be edited.
@@ -76,6 +80,8 @@ type PlaybackStateUpdate struct {
 	TrackName        string
 	ArtistName       string
 	AlbumName        string
+	AlbumID          string
+	ArtistID         string
 	AlbumImageURL    string
 	Playing          bool
 	ProgressMS       int

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -284,5 +285,207 @@ func TestQueueHeadMatchingCurrentStaysVisible(t *testing.T) {
 	cmd := drainCmdCh(cmdCh)
 	if cmd == nil || cmd.Kind != librespot.TUICommandQueueRemove || cmd.QueueIndex != 0 {
 		t.Fatalf("duplicate head remove must address 0, got %+v", cmd)
+	}
+}
+
+func TestQueueAddFromSearchRecentsAndTrackPopup(t *testing.T) {
+	t.Run("search_track_queues_without_transition_and_non_track_hints", func(t *testing.T) {
+		m := newQueueKeyTestModel()
+		cmdCh := make(chan librespot.TUICommand, 2)
+		m.tuiCmdCh = cmdCh
+		m.ui.activeTab = tabSearch
+		m.browse.search.input.Blur()
+		m.browse.search.list.SetItems([]list.Item{
+			searchResultItem{result: spotify.SearchResultItem{
+				ID: "t1", URI: "spotify:track:t1", Name: "Track One", Kind: "track", Owner: "Artist", DurationMS: 180000, ImageURL: "cover-1",
+			}},
+			searchResultItem{result: spotify.SearchResultItem{
+				ID: "a1", URI: "spotify:album:a1", Name: "Album One", Kind: "album", Owner: "Artist",
+			}},
+		})
+		m.browse.search.list.Select(0)
+
+		next, _ := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+		got := next.(model)
+		if got.ui.activeTab != tabSearch || got.transport.transition.Pending() {
+			t.Fatalf("queue add changed tab/transition: tab=%v pending=%t", got.ui.activeTab, got.transport.transition.Pending())
+		}
+		cmd := drainCmdCh(cmdCh)
+		if cmd == nil || cmd.Kind != librespot.TUICommandQueueAdd || cmd.URI != "spotify:track:t1" || len(cmd.Seed) != 1 || cmd.Seed[0].Name != "Track One" {
+			t.Fatalf("unexpected search queue add command: %+v", cmd)
+		}
+
+		got.browse.search.list.Select(1)
+		next, _ = got.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+		got = next.(model)
+		if got.transport.playbackErr == nil || !strings.Contains(got.transport.playbackErr.Error(), "only tracks can be queued") {
+			t.Fatalf("expected non-track hint on album queue attempt, got %v", got.transport.playbackErr)
+		}
+		if cmd := drainCmdCh(cmdCh); cmd != nil {
+			t.Fatalf("non-track queue attempt must not send command, got %+v", cmd)
+		}
+	})
+
+	t.Run("recents_queues_without_switching_tab", func(t *testing.T) {
+		m := newQueueKeyTestModel()
+		cmdCh := make(chan librespot.TUICommand, 2)
+		m.tuiCmdCh = cmdCh
+		m.ui.activeTab = tabRecents
+		m.browse.recentsList.SetItems([]list.Item{
+			trackItem{item: spotify.QueueItem{ID: "recent-1", Name: "Recent Song", Artist: "Recent Artist", DurationMS: 190000, ImageURL: "cover-r"}},
+		})
+		m.browse.recentsList.Select(0)
+
+		next, _ := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+		got := next.(model)
+		if got.ui.activeTab != tabRecents || got.transport.transition.Pending() {
+			t.Fatalf("recents queue add changed tab/transition: tab=%v pending=%t", got.ui.activeTab, got.transport.transition.Pending())
+		}
+		cmd := drainCmdCh(cmdCh)
+		if cmd == nil || cmd.Kind != librespot.TUICommandQueueAdd || cmd.URI != "spotify:track:recent-1" || len(cmd.Seed) != 1 || cmd.Seed[0].Name != "Recent Song" {
+			t.Fatalf("unexpected recents queue add command: %+v", cmd)
+		}
+	})
+
+	t.Run("track_popup_queues_same_uri_repeatedly_and_stays_open", func(t *testing.T) {
+		m := newQueueKeyTestModel()
+		cmdCh := make(chan librespot.TUICommand, 4)
+		m.tuiCmdCh = cmdCh
+		m.ui.width, m.ui.height = 100, 40
+		m.ui.trackPopupOpen = true
+		m.ui.trackPopupURI = "spotify:playlist:pl"
+		m.ui.trackPopupList = newTrackPopupList(m.styles, m.ui.width, m.ui.height)
+		m.ui.trackPopupWidth = m.ui.trackPopupList.Width() - 4
+		m.ui.trackPopupItems = []spotify.QueueItem{
+			{ID: "dup-1", Name: "Long Original Popup Track Name", Artist: "Artist", DurationMS: 200000, ImageURL: "cover-p"},
+		}
+		m.retruncateTrackPopupTitles()
+		m.ui.trackPopupList.Select(0)
+
+		next, _ := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+		got := next.(model)
+		if !got.ui.trackPopupOpen {
+			t.Fatal("track popup closed on queue add")
+		}
+		next, _ = got.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+		got = next.(model)
+		if !got.ui.trackPopupOpen {
+			t.Fatal("track popup closed on duplicate queue add")
+		}
+		first := drainCmdCh(cmdCh)
+		second := drainCmdCh(cmdCh)
+		if first == nil || second == nil || first.Kind != librespot.TUICommandQueueAdd || second.Kind != librespot.TUICommandQueueAdd {
+			t.Fatalf("expected two queue add commands, got %+v, %+v", first, second)
+		}
+		if first.URI != "spotify:track:dup-1" || len(first.Seed) != 1 || first.Seed[0].Name != "Long Original Popup Track Name" {
+			t.Fatalf("unexpected popup queue add payload: %+v", first)
+		}
+	})
+}
+
+func TestQueueAddAndClearIgnoredWhileTypingInFiltersAndSearch(t *testing.T) {
+	m := newQueueKeyTestModel()
+	cmdCh := make(chan librespot.TUICommand, 4)
+	m.tuiCmdCh = cmdCh
+	m.ui.width, m.ui.height = 100, 40
+
+	m.ui.activeTab = tabSearch
+	m.browse.search.input.Focus()
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	next, _ = next.(model).Update(tea.KeyPressMsg{Code: 'X', Mod: tea.ModShift, Text: "X"})
+	got := next.(model)
+	if got.browse.search.input.Value() != "aX" {
+		t.Fatalf("search input = %q, want aX", got.browse.search.input.Value())
+	}
+
+	got.ui.activeTab = tabRecents
+	got.browse.search.input.Blur()
+	got.browse.recentsList.SetItems([]list.Item{
+		trackItem{item: spotify.QueueItem{ID: "r1", Name: "aX Track"}},
+	})
+	got.syncBodySizes()
+	next, _ = got.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	next, _ = next.(model).Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	next, _ = next.(model).Update(tea.KeyPressMsg{Code: 'X', Mod: tea.ModShift, Text: "X"})
+	got = next.(model)
+	if got.browse.recentsList.FilterValue() != "aX" {
+		t.Fatalf("recents filter = %q, want aX", got.browse.recentsList.FilterValue())
+	}
+
+	got.ui.trackPopupOpen = true
+	got.ui.trackPopupList = newTrackPopupList(got.styles, got.ui.width, got.ui.height)
+	got.ui.trackPopupWidth = got.ui.trackPopupList.Width() - 4
+	got.ui.trackPopupItems = []spotify.QueueItem{{ID: "p1", Name: "Alpha"}}
+	got.retruncateTrackPopupTitles()
+	next, _ = got.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	next, _ = next.(model).Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	got = next.(model)
+	if !got.ui.trackPopupOpen || got.ui.trackPopupList.FilterValue() != "a" {
+		t.Fatalf("popup filter = (%t, %q), want (true, a)", got.ui.trackPopupOpen, got.ui.trackPopupList.FilterValue())
+	}
+	if cmd := drainCmdCh(cmdCh); cmd != nil {
+		t.Fatalf("filter/search typing sent unexpected command: %+v", cmd)
+	}
+}
+
+func TestQueueClearOnPlayerWorksFromAnyCursorAndWhenEmpty(t *testing.T) {
+	m := queueRegionTestModel()
+	cmdCh := make(chan librespot.TUICommand, 2)
+	m.tuiCmdCh = cmdCh
+	m.transport.queueCursor = 3 // context row, not manual row
+
+	next, _ := m.handlePlaybackKey(tea.KeyPressMsg{Code: 'X', Mod: tea.ModShift, Text: "X"})
+	m = next.(model)
+	cmd := drainCmdCh(cmdCh)
+	if cmd == nil || cmd.Kind != librespot.TUICommandQueueClear {
+		t.Fatalf("expected TUICommandQueueClear regardless of cursor row, got %+v", cmd)
+	}
+	m.applyMergedQueue(m.transport.queue[2:], false, true, false)
+	if m.transport.queueCursor != 1 {
+		t.Fatalf("cursor = %d, want 1 after clearing manual rows", m.transport.queueCursor)
+	}
+
+	next, _ = m.handlePlaybackKey(tea.KeyPressMsg{Code: 'X', Mod: tea.ModShift, Text: "X"})
+	m = next.(model)
+	if m.transport.playbackErr == nil || m.transport.playbackErr.Error() != "no queued tracks to clear" || m.transport.playbackErrTerminal {
+		t.Fatalf("expected non-terminal empty-clear hint, got err=%v terminal=%t", m.transport.playbackErr, m.transport.playbackErrTerminal)
+	}
+	if cmd := drainCmdCh(cmdCh); cmd != nil {
+		t.Fatalf("empty queue clear must not send command, got %+v", cmd)
+	}
+}
+
+func TestIdleQueueAddErrorSurfacesOnErrorStripWithoutConnectionLost(t *testing.T) {
+	stateCh := make(chan *librespot.PlaybackStateUpdate, 2)
+	msgs := make(chan tea.Msg, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	StartPlaybackStateListener(stateCh, func(msg tea.Msg) { msgs <- msg }, ctx)
+
+	stateCh <- &librespot.PlaybackStateUpdate{
+		Error:    "Start playback to queue a track",
+		StateGen: 1,
+		OpGen:    1,
+		ReqToken: 21,
+	}
+
+	var received tea.Msg
+	select {
+	case received = <-msgs:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for playbackStateMsg")
+	}
+	if _, isConnLost := received.(connectionLostMsg); isConnLost {
+		t.Fatalf("correlated idle queue error was misclassified as connectionLostMsg: %+v", received)
+	}
+
+	m := guardModel(t, frameVariant{width: 80, height: 24, tab: tabSearch})
+	next, _ := m.Update(received)
+	got := next.(model)
+	if got.transport.playbackErr == nil || got.transport.playbackErr.Error() != "Start playback to queue a track" {
+		t.Fatalf("playbackErr = %v, want Start playback to queue a track", got.transport.playbackErr)
+	}
+	if !strings.Contains(got.errorStripView(), "Start playback to queue a track") {
+		t.Fatalf("error strip missing idle queue hint: %q", got.errorStripView())
 	}
 }

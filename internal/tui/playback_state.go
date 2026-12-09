@@ -400,6 +400,30 @@ func mergeStatusFromPrevious(prev *spotify.PlaybackStatus, queue []spotify.Queue
 			}
 		}
 	}
+	if prev != nil && sameTrack(prev.TrackID) {
+		if out.AlbumID == "" {
+			out.AlbumID = prev.AlbumID
+		}
+		if out.ArtistID == "" {
+			out.ArtistID = prev.ArtistID
+		}
+	}
+	if out.AlbumID == "" || out.ArtistID == "" {
+		for _, q := range queue {
+			if !sameTrack(q.ID) {
+				continue
+			}
+			if out.AlbumID == "" {
+				out.AlbumID = q.AlbumID
+			}
+			if out.ArtistID == "" {
+				out.ArtistID = q.ArtistID
+			}
+			if out.AlbumID != "" && out.ArtistID != "" {
+				break
+			}
+		}
+	}
 	if out.TrackName != "" && out.ArtistName != "" && out.DurationMS > 0 {
 		return &out
 	}
@@ -473,7 +497,7 @@ func mergeQueueNames(prev, next []spotify.QueueItem) []spotify.QueueItem {
 	out := make([]spotify.QueueItem, len(next))
 	for i, q := range next {
 		out[i] = q
-		if q.Name != "" && q.Artist != "" {
+		if q.Name != "" && q.Artist != "" && q.AlbumID != "" && q.ArtistID != "" {
 			continue
 		}
 		key := golibrespot.NormalizeSpotifyId(q.ID)
@@ -483,6 +507,12 @@ func mergeQueueNames(prev, next []spotify.QueueItem) []spotify.QueueItem {
 			}
 			if out[i].Artist == "" && p.Artist != "" {
 				out[i].Artist = p.Artist
+			}
+			if out[i].AlbumID == "" && p.AlbumID != "" {
+				out[i].AlbumID = p.AlbumID
+			}
+			if out[i].ArtistID == "" && p.ArtistID != "" {
+				out[i].ArtistID = p.ArtistID
 			}
 			if out[i].DurationMS <= 0 && p.DurationMS > 0 {
 				out[i].DurationMS = p.DurationMS

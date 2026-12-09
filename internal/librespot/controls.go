@@ -63,6 +63,39 @@ func (p *AppPlayer) prefetchCandidateIDs() []golibrespot.SpotifyId {
 	return candidates
 }
 
+func (p *AppPlayer) hasPendingOutputSecondary() bool {
+	p.outputOpMu.Lock()
+	pending := p.outputSecondary != nil
+	p.outputOpMu.Unlock()
+	return pending
+}
+
+func (p *AppPlayer) stageSecondaryStream(stream *player.Stream) bool {
+	return p.stageSecondaryStreamAt(stream, time.Now())
+}
+
+func (p *AppPlayer) stageSecondaryStreamAt(stream *player.Stream, stagedAt time.Time) bool {
+	if stream == nil {
+		return false
+	}
+	if stagedAt.IsZero() {
+		stagedAt = time.Now()
+	}
+	p.outputOpMu.Lock()
+	if p.outputSecondary != nil {
+		p.outputOpMu.Unlock()
+		return false
+	}
+	if p.player != nil {
+		p.player.SetSecondaryStream(stream.Source)
+		p.outputSecondary = stream
+	}
+	p.outputOpMu.Unlock()
+	p.secondaryStream = stream
+	p.secondaryStreamStagedAt = stagedAt
+	return true
+}
+
 func (p *AppPlayer) clearSecondaryStream() {
 	stream := p.secondaryStream
 	p.outputOpMu.Lock()
@@ -231,6 +264,16 @@ func (p *AppPlayer) prefetchNext(_ context.Context) {
 		if p.isDeadTrack(id.Uri()) {
 			continue
 		}
+		if i == 0 && !repeatTrack && p.secondaryStream == nil && id.Uri() == nextURI && !p.hasPendingOutputSecondary() {
+			if cached, stagedAt, ok := p.takeFreshTransitionCachedStreamWithStagedAt(id); ok {
+				if !p.stageSecondaryStreamAt(cached, stagedAt) {
+					if !p.putTransitionCachedStreamAt(id, cached, stagedAt) {
+						closeStreamAsync(cached)
+					}
+				}
+				continue
+			}
+		}
 		if p.hasTransitionCachedStream(id) {
 			continue
 		}
@@ -388,18 +431,16 @@ func (p *AppPlayer) handlePrefetchResult(res prefetchResult) {
 		// The advance path clears the secondary slot but keeps the transition cache,
 		// so a repeat-one loop stays gapless.
 		p.runtime.Log.WithField("uri", res.target.Uri()).Trace("repeat-track mode: keeping prefetched stream in transition cache")
-		p.putTransitionCachedStream(res.target, res.stream)
+		if !p.putTransitionCachedStream(res.target, res.stream) {
+			closeStreamAsync(res.stream)
+		}
 		return
 	}
-	if res.nextURI == res.target.Uri() && p.secondaryStream == nil {
-		p.secondaryStream = res.stream
-		p.secondaryStreamStagedAt = time.Now()
-		p.outputOpMu.Lock()
-		p.player.SetSecondaryStream(res.stream.Source)
-		p.outputSecondary = res.stream
-		p.outputOpMu.Unlock()
-	} else {
-		p.putTransitionCachedStream(res.target, res.stream)
+	if res.nextURI == res.target.Uri() && p.secondaryStream == nil && p.stageSecondaryStreamAt(res.stream, time.Now()) {
+		return
+	}
+	if !p.putTransitionCachedStream(res.target, res.stream) {
+		closeStreamAsync(res.stream)
 	}
 }
 
@@ -1165,8 +1206,13 @@ func (p *AppPlayer) setOptions(ctx context.Context, repeatingContext *bool, repe
 }
 
 func (p *AppPlayer) addToQueue(_ context.Context, track *connectpb.ContextTrack) {
-	if p.state.tracks == nil {
-		p.runtime.Log.Warnf("cannot add to queue without a context")
+	if p == nil || p.state == nil || p.state.tracks == nil {
+		if p != nil && p.runtime != nil {
+			p.runtime.Log.Warnf("cannot add to queue without a context")
+		}
+		return
+	}
+	if track == nil || strings.TrimSpace(track.Uri) == "" {
 		return
 	}
 	if track.Uid == "" {
@@ -1174,10 +1220,53 @@ func (p *AppPlayer) addToQueue(_ context.Context, track *connectpb.ContextTrack)
 		track.Uid = fmt.Sprintf("q%d", p.state.queueID)
 	}
 	p.state.tracks.AddToQueue(track)
-	p.syncPlayerTrackState(p.state.tracks, nil)
-	p.updateState()
-	p.schedulePrefetchNext()
-	p.emitPlaybackState()
+	p.afterQueueEdit()
+}
+
+func (p *AppPlayer) queueAdd(cmd TUICommand) error {
+	if p == nil {
+		return errors.New("cannot add to queue without a context")
+	}
+	uri := strings.TrimSpace(cmd.URI)
+	if uri == "" {
+		p.emitCommandFailure(p.nextOpGen(), cmd.ReqToken, "empty track URI", false)
+		return errors.New("empty track URI")
+	}
+	if strings.HasPrefix(uri, "spotify:album:") ||
+		strings.HasPrefix(uri, "spotify:artist:") ||
+		strings.HasPrefix(uri, "spotify:playlist:") {
+		p.emitCommandFailure(p.nextOpGen(), cmd.ReqToken, "only tracks can be queued", false)
+		return errors.New("only tracks can be queued")
+	}
+	if !strings.HasPrefix(uri, "spotify:") {
+		uri = "spotify:track:" + uri
+	}
+	if p.state == nil || p.state.tracks == nil {
+		p.emitCommandFailure(p.nextOpGen(), cmd.ReqToken, "Start playback to queue a track", false)
+		return errors.New("cannot add to queue without a context")
+	}
+	if len(cmd.Seed) > 0 {
+		p.seedQueueMeta(cmd.Seed)
+	}
+	p.addToQueue(context.Background(), &connectpb.ContextTrack{Uri: uri})
+	return nil
+}
+
+func (p *AppPlayer) queueClear(cmd TUICommand) error {
+	if p == nil {
+		return errors.New("no queue loaded")
+	}
+	if p.state == nil || p.state.tracks == nil {
+		p.emitCommandFailure(p.nextOpGen(), cmd.ReqToken, "no queue loaded", false)
+		return errors.New("no queue loaded")
+	}
+	if p.state.tracks.UpNextManualCount() == 0 {
+		p.emitCommandFailure(p.nextOpGen(), cmd.ReqToken, "no queued tracks to clear", false)
+		return nil
+	}
+	p.state.tracks.SetQueue(nil, nil)
+	p.afterQueueEdit()
+	return nil
 }
 
 func (p *AppPlayer) queueRemove(index int) error {
@@ -1231,9 +1320,29 @@ func (p *AppPlayer) queueJump(ctx context.Context, index int) error {
 	return nil
 }
 
+func (p *AppPlayer) invalidateStaleSecondaryStream() {
+	if p == nil {
+		return
+	}
+	var next *connectpb.ContextTrack
+	if p.state != nil && p.state.tracks != nil {
+		next = p.state.tracks.PeekNextLoaded()
+	}
+	if p.secondaryStream != nil {
+		if next != nil {
+			if id, err := golibrespot.SpotifyIdFromUri(strings.TrimSpace(next.Uri)); err == nil && p.secondaryStream.Is(*id) {
+				return
+			}
+		}
+		p.clearSecondaryStream()
+	}
+	p.bumpPrefetchGeneration()
+}
+
 func (p *AppPlayer) afterQueueEdit() {
 	p.syncPlayerTrackState(p.state.tracks, nil)
 	p.updateState()
+	p.invalidateStaleSecondaryStream()
 	p.schedulePrefetchNext()
 	p.emitPlaybackState()
 }
@@ -1246,6 +1355,7 @@ func (p *AppPlayer) setQueue(_ context.Context, prev []*connectpb.ContextTrack, 
 	p.state.tracks.SetQueue(prev, next)
 	p.syncPlayerTrackState(p.state.tracks, next)
 	p.updateState()
+	p.invalidateStaleSecondaryStream()
 	p.schedulePrefetchNext()
 	p.emitPlaybackState()
 }
