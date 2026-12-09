@@ -57,6 +57,12 @@ func fillRecentTrack(previous *spotify.QueueItem, track spotify.QueueItem) {
 	if previous.Album == "" {
 		previous.Album = track.Album
 	}
+	if previous.AlbumID == "" {
+		previous.AlbumID = track.AlbumID
+	}
+	if previous.ArtistID == "" {
+		previous.ArtistID = track.ArtistID
+	}
 	if previous.DurationMS <= 0 {
 		previous.DurationMS = track.DurationMS
 	}
@@ -186,7 +192,7 @@ func playbackQueueItem(status *spotify.PlaybackStatus) spotify.QueueItem {
 	}
 	return spotify.QueueItem{
 		ID: status.TrackID, Name: status.TrackName, Artist: status.ArtistName,
-		Album:      status.AlbumName,
+		Album: status.AlbumName, AlbumID: status.AlbumID, ArtistID: status.ArtistID,
 		DurationMS: status.DurationMS, ImageURL: status.AlbumImageURL,
 	}
 }

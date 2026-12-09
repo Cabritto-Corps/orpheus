@@ -330,10 +330,18 @@ func (p *AppPlayer) newApiResponseStatusTrack(media *golibrespot.Media, position
 	if media.IsTrack() {
 		track := media.Track()
 		var artists []string
+		var artistID string
 		for _, a := range track.GetArtist() {
 			artists = append(artists, a.GetName())
+			if artistID == "" && len(a.GetGid()) == 16 {
+				artistID = golibrespot.GidToBase62(a.GetGid())
+			}
 		}
 		album := track.GetAlbum()
+		var albumID string
+		if len(album.GetGid()) == 16 {
+			albumID = golibrespot.GidToBase62(album.GetGid())
+		}
 		albumCoverId := golibrespot.GetBestImageIdForSize(album.GetCover(), imageSize)
 		if albumCoverId == nil && album.GetCoverGroup() != nil {
 			albumCoverId = golibrespot.GetBestImageIdForSize(album.GetCoverGroup().GetImage(), imageSize)
@@ -342,6 +350,8 @@ func (p *AppPlayer) newApiResponseStatusTrack(media *golibrespot.Media, position
 			Name:          track.GetName(),
 			ArtistNames:   artists,
 			AlbumName:     album.GetName(),
+			AlbumID:       albumID,
+			ArtistID:      artistID,
 			AlbumCoverUrl: coverURL(albumCoverId),
 			Position:      position,
 		}

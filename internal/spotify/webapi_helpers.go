@@ -84,11 +84,87 @@ type PlaylistItemWire struct {
 	Name       string `json:"name"`
 	DurationMS int    `json:"duration_ms"`
 	Artists    []struct {
+		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"artists"`
 	Album struct {
+		ID     string          `json:"id"`
+		Name   string          `json:"name"`
 		Images []PlaylistImage `json:"images"`
 	} `json:"album"`
+}
+
+func QueueItemFromWire(entry *PlaylistItemWire) QueueItem {
+	if entry == nil {
+		return QueueItem{}
+	}
+	artists := make([]string, 0, len(entry.Artists))
+	firstArtistID := ""
+	for _, artist := range entry.Artists {
+		if firstArtistID == "" && strings.TrimSpace(artist.ID) != "" {
+			firstArtistID = strings.TrimSpace(artist.ID)
+		}
+		if name := strings.TrimSpace(artist.Name); name != "" {
+			artists = append(artists, name)
+		}
+	}
+	return QueueItem{
+		ID:         entry.ID,
+		Name:       entry.Name,
+		Artist:     strings.Join(artists, ", "),
+		Album:      entry.Album.Name,
+		AlbumID:    strings.TrimSpace(entry.Album.ID),
+		ArtistID:   firstArtistID,
+		DurationMS: entry.DurationMS,
+		ImageURL:   pickDisplayImageURL(entry.Album.Images),
+	}
+}
+
+func DecodeTrackContextResponse(resp *http.Response) (*ContextTargetInfo, error) {
+	var wire PlaylistItemWire
+	if err := DecodeWebAPIResponse(resp, "track context", &wire); err != nil {
+		return nil, err
+	}
+	item := QueueItemFromWire(&wire)
+	return &ContextTargetInfo{
+		AlbumID:    item.AlbumID,
+		AlbumName:  item.Album,
+		ArtistID:   item.ArtistID,
+		ArtistName: item.Artist,
+		ImageURL:   item.ImageURL,
+	}, nil
+}
+
+func DecodeAlbumContextResponse(resp *http.Response) (*ContextTargetInfo, error) {
+	var wire struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Artists []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"artists"`
+		Images []PlaylistImage `json:"images"`
+	}
+	if err := DecodeWebAPIResponse(resp, "album context", &wire); err != nil {
+		return nil, err
+	}
+	artists := make([]string, 0, len(wire.Artists))
+	firstArtistID := ""
+	for _, artist := range wire.Artists {
+		if firstArtistID == "" && strings.TrimSpace(artist.ID) != "" {
+			firstArtistID = strings.TrimSpace(artist.ID)
+		}
+		if name := strings.TrimSpace(artist.Name); name != "" {
+			artists = append(artists, name)
+		}
+	}
+	return &ContextTargetInfo{
+		AlbumID:    strings.TrimSpace(wire.ID),
+		AlbumName:  wire.Name,
+		ArtistID:   firstArtistID,
+		ArtistName: strings.Join(artists, ", "),
+		ImageURL:   pickDisplayImageURL(wire.Images),
+	}, nil
 }
 
 type PlaylistEntryWire struct {

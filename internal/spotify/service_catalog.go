@@ -238,7 +238,11 @@ func (s *Service) ListSavedAlbumsPage(ctx context.Context, offset, limit int) (*
 		}
 		imageURL := pickDisplayImageURL(sdkImagesToPlaylistImages(album.Images))
 		artists := make([]string, 0, len(album.Artists))
+		firstArtistID := ""
 		for _, a := range album.Artists {
+			if firstArtistID == "" && strings.TrimSpace(string(a.ID)) != "" {
+				firstArtistID = strings.TrimSpace(string(a.ID))
+			}
 			if name := strings.TrimSpace(a.Name); name != "" {
 				artists = append(artists, name)
 			}
@@ -253,6 +257,7 @@ func (s *Service) ListSavedAlbumsPage(ctx context.Context, offset, limit int) (*
 			URI:        string(album.URI),
 			Kind:       ContextKindAlbum,
 			Owner:      owner,
+			OwnerID:    firstArtistID,
 			TrackCount: int(album.TotalTracks),
 			ImageURL:   imageURL,
 		})
@@ -287,17 +292,7 @@ func (s *Service) ListSavedTracksPage(ctx context.Context, offset, limit int) (*
 	defer func() { _ = resp.Body.Close() }()
 	var page struct {
 		Items []struct {
-			Track struct {
-				ID         string `json:"id"`
-				Name       string `json:"name"`
-				DurationMS int    `json:"duration_ms"`
-				Artists    []struct {
-					Name string `json:"name"`
-				} `json:"artists"`
-				Album struct {
-					Images []PlaylistImage `json:"images"`
-				} `json:"album"`
-			} `json:"track"`
+			Track PlaylistItemWire `json:"track"`
 		} `json:"items"`
 		Next *string `json:"next"`
 	}
@@ -314,17 +309,8 @@ func (s *Service) ListSavedTracksPage(ctx context.Context, offset, limit int) (*
 		if track.ID == "" {
 			continue
 		}
-		artists := make([]string, 0, len(track.Artists))
-		for _, artist := range track.Artists {
-			if name := strings.TrimSpace(artist.Name); name != "" {
-				artists = append(artists, name)
-			}
-		}
 		out.ItemIDs = append(out.ItemIDs, track.ID)
-		out.ItemInfos = append(out.ItemInfos, QueueItem{
-			ID: track.ID, Name: track.Name, Artist: strings.Join(artists, ", "),
-			DurationMS: track.DurationMS, ImageURL: pickDisplayImageURL(track.Album.Images),
-		})
+		out.ItemInfos = append(out.ItemInfos, QueueItemFromWire(&track))
 	}
 	out.NextOffset = offset + len(page.Items)
 	out.HasMore = page.Next != nil && *page.Next != ""
@@ -352,18 +338,7 @@ func (s *Service) ListRecentlyPlayedTracks(ctx context.Context, limit int) ([]Qu
 	defer func() { _ = resp.Body.Close() }()
 	var page struct {
 		Items []struct {
-			Track struct {
-				ID         string `json:"id"`
-				Name       string `json:"name"`
-				DurationMS int    `json:"duration_ms"`
-				Artists    []struct {
-					Name string `json:"name"`
-				} `json:"artists"`
-				Album struct {
-					Name   string          `json:"name"`
-					Images []PlaylistImage `json:"images"`
-				} `json:"album"`
-			} `json:"track"`
+			Track PlaylistItemWire `json:"track"`
 		} `json:"items"`
 	}
 	if err := DecodeWebAPIResponse(resp, "recently played tracks", &page); err != nil {
@@ -375,17 +350,7 @@ func (s *Service) ListRecentlyPlayedTracks(ctx context.Context, limit int) ([]Qu
 		if track.ID == "" {
 			continue
 		}
-		artists := make([]string, 0, len(track.Artists))
-		for _, artist := range track.Artists {
-			if name := strings.TrimSpace(artist.Name); name != "" {
-				artists = append(artists, name)
-			}
-		}
-		tracks = append(tracks, QueueItem{
-			ID: track.ID, Name: track.Name, Artist: strings.Join(artists, ", "),
-			Album:      track.Album.Name,
-			DurationMS: track.DurationMS, ImageURL: pickDisplayImageURL(track.Album.Images),
-		})
+		tracks = append(tracks, QueueItemFromWire(&track))
 	}
 	return tracks, nil
 }
@@ -422,6 +387,48 @@ func (s *Service) ResolveContextImageURL(ctx context.Context, kind, id string) (
 	default:
 		return "", fmt.Errorf("unsupported context kind %q", kind)
 	}
+}
+
+func (s *Service) GetTrackContext(ctx context.Context, trackID string) (*ContextTargetInfo, error) {
+	trackID = strings.TrimSpace(trackID)
+	if trackID == "" {
+		return nil, errors.New("track ID must not be empty")
+	}
+	if s.itemsHTTPClient == nil {
+		return nil, errors.New("items http client is not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, spotifyAPIBase+"tracks/"+url.PathEscape(trackID), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.itemsHTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch track context: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return DecodeTrackContextResponse(resp)
+}
+
+func (s *Service) GetAlbumContext(ctx context.Context, albumID string) (*ContextTargetInfo, error) {
+	albumID = strings.TrimSpace(albumID)
+	if albumID == "" {
+		return nil, errors.New("album ID must not be empty")
+	}
+	if s.itemsHTTPClient == nil {
+		return nil, errors.New("items http client is not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, spotifyAPIBase+"albums/"+url.PathEscape(albumID), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.itemsHTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch album context: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return DecodeAlbumContextResponse(resp)
 }
 
 func (s *Service) ListPlaylistItemsPage(ctx context.Context, playlistID string, offset, limit int) (*PlaylistItemsPage, error) {
@@ -463,15 +470,8 @@ func (s *Service) ListPlaylistItemsPage(ctx context.Context, playlistID string, 
 		if entry == nil || entry.ID == "" {
 			continue
 		}
-		artists := make([]string, 0, len(entry.Artists))
-		for _, artist := range entry.Artists {
-			if name := strings.TrimSpace(artist.Name); name != "" {
-				artists = append(artists, name)
-			}
-		}
-		qi := QueueItem{ID: entry.ID, Name: entry.Name, Artist: strings.Join(artists, ", "), DurationMS: entry.DurationMS, ImageURL: pickDisplayImageURL(entry.Album.Images)}
 		out.ItemIDs = append(out.ItemIDs, entry.ID)
-		out.ItemInfos = append(out.ItemInfos, qi)
+		out.ItemInfos = append(out.ItemInfos, QueueItemFromWire(entry))
 	}
 	out.NextOffset = offset + len(page.Items)
 	out.HasMore = page.Next != nil && *page.Next != ""
@@ -807,7 +807,11 @@ func (s *Service) SearchPage(ctx context.Context, query string, offset, limit in
 				continue
 			}
 			artists := make([]string, 0, len(track.Artists))
+			firstArtistID := ""
 			for _, artist := range track.Artists {
+				if firstArtistID == "" && strings.TrimSpace(string(artist.ID)) != "" {
+					firstArtistID = strings.TrimSpace(string(artist.ID))
+				}
 				if name := strings.TrimSpace(artist.Name); name != "" {
 					artists = append(artists, name)
 				}
@@ -819,7 +823,8 @@ func (s *Service) SearchPage(ctx context.Context, query string, offset, limit in
 			out.Items = append(out.Items, SearchResultItem{
 				ID: string(track.ID), Name: track.Name, URI: string(track.URI),
 				Kind: "track", Owner: strings.Join(artists, ", "),
-				AlbumName: track.Album.Name, ImageURL: imageURL, DurationMS: int(track.Duration),
+				AlbumName: track.Album.Name, AlbumID: string(track.Album.ID), ArtistID: firstArtistID,
+				ImageURL: imageURL, DurationMS: int(track.Duration),
 			})
 		}
 	}
@@ -830,7 +835,11 @@ func (s *Service) SearchPage(ctx context.Context, query string, offset, limit in
 				continue
 			}
 			artists := make([]string, 0, len(album.Artists))
+			firstArtistID := ""
 			for _, artist := range album.Artists {
+				if firstArtistID == "" && strings.TrimSpace(string(artist.ID)) != "" {
+					firstArtistID = strings.TrimSpace(string(artist.ID))
+				}
 				if name := strings.TrimSpace(artist.Name); name != "" {
 					artists = append(artists, name)
 				}
@@ -842,6 +851,7 @@ func (s *Service) SearchPage(ctx context.Context, query string, offset, limit in
 			out.Items = append(out.Items, SearchResultItem{
 				ID: string(album.ID), Name: album.Name, URI: string(album.URI),
 				Kind: "album", Owner: strings.Join(artists, ", "),
+				AlbumID: string(album.ID), ArtistID: firstArtistID,
 				ImageURL: imageURL, TrackCount: int(album.TotalTracks),
 			})
 		}
@@ -858,7 +868,7 @@ func (s *Service) SearchPage(ctx context.Context, query string, offset, limit in
 			}
 			out.Items = append(out.Items, SearchResultItem{
 				ID: string(artist.ID), Name: artist.Name, URI: string(artist.URI),
-				Kind: "artist", ImageURL: imageURL, Genres: append([]string(nil), artist.Genres...),
+				Kind: "artist", ArtistID: string(artist.ID), ImageURL: imageURL, Genres: append([]string(nil), artist.Genres...),
 			})
 		}
 	}

@@ -67,6 +67,8 @@ type PlaybackStatus struct {
 	TrackName     string
 	ArtistName    string
 	AlbumName     string
+	AlbumID       string
+	ArtistID      string
 	AlbumImageURL string
 	Playing       bool
 	ProgressMS    int
@@ -87,6 +89,8 @@ type QueueItem struct {
 	Name       string
 	Artist     string
 	Album      string
+	AlbumID    string
+	ArtistID   string
 	DurationMS int
 	ImageURL   string
 	// Queued marks manual-queue entries; unset means a context track.
@@ -129,10 +133,20 @@ type SearchResultItem struct {
 	Kind       string
 	Owner      string
 	AlbumName  string
+	AlbumID    string
+	ArtistID   string
 	ImageURL   string
 	DurationMS int
 	TrackCount int
 	Genres     []string
+}
+
+type ContextTargetInfo struct {
+	AlbumID    string
+	AlbumName  string
+	ArtistID   string
+	ArtistName string
+	ImageURL   string
 }
 
 type SearchPage struct {
@@ -151,6 +165,8 @@ type PlaylistCatalog interface {
 	ListPlaylistItemsPage(ctx context.Context, playlistID string, offset, limit int) (*PlaylistItemsPage, error)
 	ListAlbumTracksPage(ctx context.Context, albumID string, offset, limit int) (*PlaylistItemsPage, error)
 	ListArtistAlbumsPage(ctx context.Context, artistID string, offset, limit int) (*PlaylistPage, error)
+	GetTrackContext(ctx context.Context, trackID string) (*ContextTargetInfo, error)
+	GetAlbumContext(ctx context.Context, albumID string) (*ContextTargetInfo, error)
 	ResolveContextImageURL(ctx context.Context, kind, id string) (string, error)
 	SearchPage(ctx context.Context, query string, offset, limit int) (*SearchPage, error)
 }
@@ -416,6 +432,7 @@ func (s *Service) Status(ctx context.Context) (*PlaybackStatus, error) {
 		Volume:        int(state.Device.Volume),
 		TrackName:     state.Item.Name,
 		AlbumName:     state.Item.Album.Name,
+		AlbumID:       string(state.Item.Album.ID),
 		Playing:       state.Playing,
 		ProgressMS:    int(state.Progress),
 		DurationMS:    int(state.Item.Duration),
@@ -425,6 +442,7 @@ func (s *Service) Status(ctx context.Context) (*PlaybackStatus, error) {
 	}
 	if len(state.Item.Artists) > 0 {
 		status.ArtistName = state.Item.Artists[0].Name
+		status.ArtistID = string(state.Item.Artists[0].ID)
 	}
 	if len(state.Item.Album.Images) > 0 {
 		status.AlbumImageURL = state.Item.Album.Images[0].URL
@@ -444,9 +462,10 @@ func (s *Service) GetQueue(ctx context.Context) ([]QueueItem, error) {
 	}
 	out := make([]QueueItem, 0, len(q.Items))
 	for _, t := range q.Items {
-		item := QueueItem{ID: string(t.ID), Name: t.Name, DurationMS: int(t.Duration)}
+		item := QueueItem{ID: string(t.ID), Name: t.Name, Album: t.Album.Name, AlbumID: string(t.Album.ID), DurationMS: int(t.Duration)}
 		if len(t.Artists) > 0 {
 			item.Artist = t.Artists[0].Name
+			item.ArtistID = string(t.Artists[0].ID)
 		}
 		out = append(out, item)
 	}

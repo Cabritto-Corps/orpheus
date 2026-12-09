@@ -18,6 +18,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	previousLayout := m.bodyLayout()
 	nm, cmd := m.update(msg)
 	if mm, ok := nm.(model); ok {
+		if _, isJump := msg.(contextJumpMsg); !isJump && (previousModal != mm.modalKind() || previousTab != mm.ui.activeTab) {
+			mm.ui.contextJumpReqToken++
+		}
 		layoutChanged := previousLayout != mm.bodyLayout()
 		if layoutChanged {
 			mm.syncBodySizes()
@@ -175,6 +178,8 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleTrackPopupItemsMsg(msg)
 	case artistTracksMsg:
 		return m.handleArtistTracksMsg(msg)
+	case contextJumpMsg:
+		return m.handleContextJumpMsg(msg)
 	case list.FilterMatchesMsg:
 		return m.handleFilterMatchesMsg(msg)
 	case tea.KeyPressMsg:

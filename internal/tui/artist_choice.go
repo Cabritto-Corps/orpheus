@@ -24,6 +24,7 @@ type artistTracksMsg struct {
 }
 
 func (m model) openArtistChoice(result spotify.SearchResultItem) (tea.Model, tea.Cmd) {
+	m.ui.contextJumpReqToken++
 	m.ui.artistChoiceOpen = true
 	m.ui.artistChoiceResult = result
 	m.ui.artistChoiceCursor = 0

@@ -62,10 +62,20 @@ func (p *AppPlayer) buildPlaybackStateUpdate(includeQueue bool) *PlaybackStateUp
 			out.ArtistName = metadataValue(p.state.player.Track.Metadata, "artist_name", "artist", "artists", "show_name")
 			out.AlbumName = metadataValue(p.state.player.Track.Metadata, "album_title", "album_name", "album")
 		}
-		if out.TrackName == "" && trackID != "" {
+		if trackID != "" {
 			if cached := p.getCachedQueueMeta(trackID); cached != nil {
-				out.TrackName = cached.Name
-				out.ArtistName = cached.Artist
+				if out.TrackName == "" {
+					out.TrackName = cached.Name
+				}
+				if out.ArtistName == "" {
+					out.ArtistName = cached.Artist
+				}
+				if out.AlbumID == "" {
+					out.AlbumID = cached.AlbumID
+				}
+				if out.ArtistID == "" {
+					out.ArtistID = cached.ArtistID
+				}
 			}
 		}
 	}
@@ -84,6 +94,8 @@ func (p *AppPlayer) buildPlaybackStateUpdate(includeQueue bool) *PlaybackStateUp
 			}
 		}
 		out.AlbumName = t.AlbumName
+		out.AlbumID = t.AlbumID
+		out.ArtistID = t.ArtistID
 		out.DurationMS = int(durationMs)
 		out.ProgressMS = int(t.Position)
 		if t.AlbumCoverUrl != nil {
