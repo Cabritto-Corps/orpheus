@@ -108,10 +108,11 @@ func providedTracksToQueueEntries(p *AppPlayer, tracks []*connectpb.ProvidedTrac
 	for _, t := range tracks {
 		id := golibrespot.NormalizeSpotifyId(t.Uri)
 		// Origin follows the fork's is_queued marker.
-		e := PlaybackStateQueueEntry{ID: id, Queued: t.Metadata["is_queued"] == "true"}
+		e := PlaybackStateQueueEntry{ID: id, UID: t.Uid, Queued: t.Metadata["is_queued"] == "true"}
 		if cached := p.getCachedQueueMeta(id); cached != nil {
 			e = *cached
-			// Re-read origin: the same ID can move between regions.
+			// Re-read origin and occurrence UID: the same ID can duplicate or move between regions.
+			e.UID = t.Uid
 			e.Queued = t.Metadata["is_queued"] == "true"
 			out = append(out, e)
 			continue

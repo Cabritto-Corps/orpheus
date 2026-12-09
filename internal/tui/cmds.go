@@ -149,7 +149,7 @@ func StartContextTracksListener(ch <-chan librespot.ContextTracksResult, send fu
 			case res := <-ch:
 				items := make([]spotify.QueueItem, 0, len(res.Entries))
 				for _, e := range res.Entries {
-					items = append(items, spotify.QueueItem{ID: e.ID, Name: e.Name, Artist: e.Artist, DurationMS: e.DurationMS, ImageURL: e.ImageURL, Queued: e.Queued})
+					items = append(items, spotify.QueueItem{ID: e.ID, UID: e.UID, Name: e.Name, Artist: e.Artist, DurationMS: e.DurationMS, ImageURL: e.ImageURL, Queued: e.Queued})
 				}
 				send(trackPopupItemsMsg{token: res.ReqToken, items: items})
 			case <-ctx.Done():
@@ -189,7 +189,7 @@ func PlaybackStateFromLibrespot(u *librespot.PlaybackStateUpdate) (*spotify.Play
 	}
 	queue := make([]spotify.QueueItem, 0, len(u.Queue))
 	for _, e := range u.Queue {
-		queue = append(queue, spotify.QueueItem{ID: e.ID, Name: e.Name, Artist: e.Artist, DurationMS: e.DurationMS, ImageURL: e.ImageURL, Queued: e.Queued})
+		queue = append(queue, spotify.QueueItem{ID: e.ID, UID: e.UID, Name: e.Name, Artist: e.Artist, DurationMS: e.DurationMS, ImageURL: e.ImageURL, Queued: e.Queued})
 	}
 	return status, queue, u.QueueHasMore, true
 }

@@ -176,7 +176,7 @@ func TestSeekCurrentContextTrackSelectsLoadedAutoplayItem(t *testing.T) {
 	p, _ := newSkipTestPlayer(t, nil, []string{first, second})
 	p.state.player.ContextUri = "spotify:station:test"
 
-	if !p.seekCurrentContextTrack(context.Background(), p.state.player.ContextUri, "2222222222222222222222") {
+	if !p.seekCurrentContextTrack(context.Background(), p.state.player.ContextUri, trackOccurrenceTarget{trackID: "2222222222222222222222"}) {
 		t.Fatal("expected loaded autoplay item to be selectable without resolving the station again")
 	}
 	if got := p.state.tracks.CurrentTrack().Uri; got != second {
@@ -189,7 +189,7 @@ func TestSeekCurrentContextTrackMissLeavesTrackListUsable(t *testing.T) {
 	p, _ := newSkipTestPlayer(t, nil, []string{first})
 	p.state.player.ContextUri = "spotify:station:test"
 
-	if p.seekCurrentContextTrack(context.Background(), p.state.player.ContextUri, "9999999999999999999999") {
+	if p.seekCurrentContextTrack(context.Background(), p.state.player.ContextUri, trackOccurrenceTarget{trackID: "9999999999999999999999"}) {
 		t.Fatal("unexpectedly found a track outside the active context")
 	}
 	if got := p.state.tracks.CurrentTrack().Uri; got != first {

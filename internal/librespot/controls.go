@@ -803,7 +803,35 @@ func (p *AppPlayer) loadContext(ctx context.Context, spotCtx *connectpb.Context,
 	if err != nil {
 		return fmt.Errorf("failed creating track list: %w", err)
 	}
-	return p.commitLoadedContext(ctx, spotCtx, ctxTracks, skipTo, paused, drop, true, true)
+	return p.commitLoadedContext(ctx, spotCtx, ctxTracks, skipTo, paused, drop, true, true, false)
+}
+
+func (p *AppPlayer) loadContextForOccurrence(ctx context.Context, spotCtx *connectpb.Context, target trackOccurrenceTarget, paused, drop, wrapFromCurrent bool) error {
+	ctxTracks, err := p.newTrackList(ctx, spotCtx)
+	if err != nil {
+		return fmt.Errorf("failed creating track list: %w", err)
+	}
+	if err := ctxTracks.Seek(ctx, target.matcher()); err != nil {
+		return fmt.Errorf("%w: %w", ErrTrackOccurrenceUnavailable, err)
+	}
+	allowShuffle := p.state != nil && p.state.player != nil && p.state.player.Options != nil && p.state.player.Options.ShufflingContext
+	if spotCtx.Restrictions != nil && len(spotCtx.Restrictions.DisallowTogglingShuffleReasons) > 0 {
+		allowShuffle = false
+	}
+	if err := ctxTracks.ToggleShuffle(ctx, allowShuffle); err != nil {
+		return fmt.Errorf("failed shuffling context: %w", err)
+	}
+	if wrapFromCurrent {
+		ctxTracks.WrapPlaybackFromCurrent()
+	}
+	p.resetStopRecoveryGuard()
+	p.clearDeadTracks()
+	p.prepareLocalPlayOrigin()
+	err = p.commitLoadedContext(ctx, spotCtx, ctxTracks, nil, paused, drop, true, false, true)
+	if allowShuffle || wrapFromCurrent {
+		p.tracksOrderMutated = true
+	}
+	return err
 }
 
 // loadAutoplayContext deliberately starts from the station's first available
@@ -825,7 +853,7 @@ func (p *AppPlayer) loadAutoplayContext(ctx context.Context, spotCtx *connectpb.
 		p.state.player.Options = &connectpb.ContextPlayerOptions{}
 	}
 	p.state.player.Options.ShufflingContext = false
-	return p.commitLoadedContext(ctx, spotCtx, ctxTracks, nil, false, drop, false, false)
+	return p.commitLoadedContext(ctx, spotCtx, ctxTracks, nil, false, drop, false, false, false)
 }
 
 func (p *AppPlayer) commitLoadedContext(
@@ -833,7 +861,7 @@ func (p *AppPlayer) commitLoadedContext(
 	spotCtx *connectpb.Context,
 	ctxTracks *tracks.List,
 	skipTo skipToFunc,
-	paused, drop, loadAllTracks, prepareTrackList bool,
+	paused, drop, loadAllTracks, prepareTrackList, strictOccurrence bool,
 ) error {
 	previousContextURI := strings.TrimSpace(p.state.player.ContextUri)
 	newContextURI := strings.TrimSpace(spotCtx.Uri)
@@ -883,6 +911,9 @@ func (p *AppPlayer) commitLoadedContext(
 	}
 	carryManualQueue(p.state.tracks, ctxTracks)
 	p.installTrackList(ctxTracks)
+	if prepareTrackList && p.state.player.Options != nil && p.state.player.Options.ShufflingContext {
+		p.tracksOrderMutated = true
+	}
 	p.resetQueueMetaForContext()
 	p.resetPlaybackCaches(true)
 	p.syncPlayerTrackState(ctxTracks, nil)
@@ -912,6 +943,9 @@ func (p *AppPlayer) commitLoadedContext(
 	}()
 	if err := p.loadCurrentTrack(ctx, paused, drop); err != nil {
 		if isUnplayableMediaError(err) {
+			if strictOccurrence {
+				return fmt.Errorf("%w: %w", ErrTrackOccurrenceUnavailable, err)
+			}
 			p.rememberDeadTrack(p.currentTrackURI())
 			p.runtime.Log.WithError(err).Info("first track unplayable, skipping to next")
 			if _, advErr := p.advanceNext(ctx, true, drop); advErr != nil {
@@ -1083,6 +1117,9 @@ func (p *AppPlayer) setOptions(ctx context.Context, repeatingContext *bool, repe
 			p.runtime.Log.WithError(err).Errorf("failed toggling shuffle context (value: %t)", next.Shuffle)
 			return err
 		}
+		if next.Shuffle {
+			p.tracksOrderMutated = true
+		}
 		p.state.player.Options.ShufflingContext = next.Shuffle
 		p.resetPlaybackCaches(true)
 		p.syncPlayerTrackState(p.state.tracks, nil)
@@ -1153,6 +1190,7 @@ func (p *AppPlayer) queueRemove(index int) error {
 		p.emitQueueEditError("queue changed — retry the edit")
 		return errors.New("queue remove out of range")
 	}
+	p.tracksOrderMutated = true
 	p.afterQueueEdit()
 	return nil
 }
@@ -1165,6 +1203,7 @@ func (p *AppPlayer) queueReorder(from, to int) error {
 		p.emitQueueEditError("queue changed — retry the edit")
 		return errors.New("queue reorder out of range")
 	}
+	p.tracksOrderMutated = true
 	p.afterQueueEdit()
 	return nil
 }
