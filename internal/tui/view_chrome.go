@@ -99,7 +99,8 @@ func (m model) headerView() string {
 		}
 	}
 
-	return line1 + "\n" + line2
+	sep := m.styles.sectionDivider(w)
+	return line1 + "\n" + line2 + "\n" + sep
 }
 
 func layoutThreeZone(w int, left, center, right string) string {
@@ -170,9 +171,9 @@ func (m model) tabBarView() string {
 			label = map[string]string{"Recents": "Recent", "Playlists": "Lists", "Albums": "Albums", "Search": "Search", "Player": "Player"}[label]
 		}
 		if m.ui.activeTab == entry.t {
-			parts = append(parts, m.styles.styleTabActive.Render(">"+label))
+			parts = append(parts, m.styles.styleTabActive.Render(" "+label+" "))
 		} else {
-			parts = append(parts, m.styles.styleTabInactive.Render(label))
+			parts = append(parts, m.styles.styleTabInactive.Render(" "+label+" "))
 		}
 	}
 	sep := m.styles.styleDivider.Render("\u2502")
