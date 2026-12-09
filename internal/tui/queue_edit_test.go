@@ -458,8 +458,7 @@ func TestQueueClearOnPlayerWorksFromAnyCursorAndWhenEmpty(t *testing.T) {
 func TestIdleQueueAddErrorSurfacesOnErrorStripWithoutConnectionLost(t *testing.T) {
 	stateCh := make(chan *librespot.PlaybackStateUpdate, 2)
 	msgs := make(chan tea.Msg, 4)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	StartPlaybackStateListener(stateCh, func(msg tea.Msg) { msgs <- msg }, ctx)
 
 	stateCh <- &librespot.PlaybackStateUpdate{

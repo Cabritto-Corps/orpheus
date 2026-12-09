@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -15,8 +14,7 @@ import (
 func TestCorrelatedFailureDeliveryAndStaleOpGenIgnored(t *testing.T) {
 	ch := make(chan *librespot.PlaybackStateUpdate, 4)
 	msgs := make(chan tea.Msg, 4)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	StartPlaybackStateListener(ch, func(msg tea.Msg) { msgs <- msg }, ctx)
 
@@ -207,8 +205,7 @@ func TestLatePreTransitionSnapshotCannotClearNewerTransition(t *testing.T) {
 func TestQueueEditErrorListenerAndTUIUpdateNonTerminal(t *testing.T) {
 	ch := make(chan *librespot.PlaybackStateUpdate, 8)
 	msgs := make(chan tea.Msg, 8)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	StartPlaybackStateListener(ch, func(msg tea.Msg) { msgs <- msg }, ctx)
 
@@ -316,8 +313,7 @@ func TestQueueEditErrorListenerAndTUIUpdateNonTerminal(t *testing.T) {
 func TestOutputRecoveryAndAdvanceNextListenerPreservesStatus(t *testing.T) {
 	ch := make(chan *librespot.PlaybackStateUpdate, 8)
 	msgs := make(chan tea.Msg, 8)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	StartPlaybackStateListener(ch, func(msg tea.Msg) { msgs <- msg }, ctx)
 

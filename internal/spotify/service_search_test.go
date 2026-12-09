@@ -22,11 +22,9 @@ func (s *searchAPIStub) Search(_ context.Context, query string, types spotifyapi
 func TestSearchPageNormalizesTracksAndAlbums(t *testing.T) {
 	client := &searchAPIStub{result: &spotifyapi.SearchResult{
 		Tracks: &spotifyapi.FullTrackPage{Tracks: []spotifyapi.FullTrack{{
-			SimpleTrack: spotifyapi.SimpleTrack{
-				ID: "track-id", URI: "spotify:track:track-id", Name: "Song", Duration: 215000,
-				Artists: []spotifyapi.SimpleArtist{{Name: "Artist"}},
-			},
-			Album: spotifyapi.SimpleAlbum{Name: "Record", Images: []spotifyapi.Image{{URL: "track-art"}}},
+			ID: "track-id", URI: "spotify:track:track-id", Name: "Song", Duration: 215000,
+			Artists: []spotifyapi.SimpleArtist{{Name: "Artist"}},
+			Album:   spotifyapi.SimpleAlbum{Name: "Record", Images: []spotifyapi.Image{{URL: "track-art"}}},
 		}}},
 		Albums: &spotifyapi.SimpleAlbumPage{Albums: []spotifyapi.SimpleAlbum{{
 			ID: "album-id", URI: "spotify:album:album-id", Name: "Record", TotalTracks: 9,
