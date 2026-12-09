@@ -103,7 +103,7 @@ terminals when Images is set to `rendered`; other terminals use pixelated ANSI a
 
 ### Build and run locally
 
-To work on the source instead of installing a release, install Go 1.26 or newer and the audio development libraries, then build from a clone:
+To work on the source instead of installing a release, install Go 1.27 or newer and the audio development libraries, then build from a clone:
 
 ```sh
 git clone https://github.com/Cabritto-Corps/orpheus.git

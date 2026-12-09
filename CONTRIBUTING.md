@@ -6,7 +6,7 @@ Thanks for helping improve Orpheus! Bug reports, documentation fixes, and code c
 
 The [README](README.md#install) describes installing a published release. To change the source and run your own build instead, you need:
 
-- Git and Go 1.26 (see [`go.mod`](go.mod) and CI for the supported toolchain).
+- Git and Go 1.27 (see [`go.mod`](go.mod) and CI for the supported toolchain).
 - A C compiler, `pkg-config`, and development headers/libraries for ALSA (Linux), FLAC, Ogg, and Vorbis. The audio dependencies use CGO, so a Go-only install is not enough.
 - A Spotify Premium account to log in and play music. Tests and compilation do not require Spotify login.
 
@@ -53,7 +53,7 @@ make vet
 make build
 ```
 
-For audio/player changes, `make test-race` runs tests with the race detector. If you have [golangci-lint](https://golangci-lint.run/) installed (CI uses Go 1.26 and v2.11.3), run `make lint` too. Use the same Go 1.26 pairing locally; golangci-lint v2.11.3 cannot read Go 1.27 export data, so a Go 1.27 local toolchain needs a newer linter such as v2.14.0. `make fmt` runs the configured gofmt/goimports formatters via golangci-lint. `make check` also runs `go fix` and formatting, which may modify files; review the resulting diff before committing.
+For audio/player changes, `make test-race` runs tests with the race detector. If you have [golangci-lint](https://golangci-lint.run/) installed (CI uses Go 1.27 and v2.15.0), run `make lint` too using a build compiled for Go 1.27 (such as v2.15.0). `make fmt` runs the configured gofmt/goimports formatters via golangci-lint. `make check` also runs `go fix` and formatting, which may modify files; review the resulting diff before committing.
 
 CI runs vet, race-enabled tests, a build, and lint on pull requests. It uses the Go version from `go.mod` and the Linux audio development packages listed above.
 
