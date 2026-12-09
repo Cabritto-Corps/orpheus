@@ -83,6 +83,7 @@ type PlaybackStatus struct {
 
 type QueueItem struct {
 	ID         string
+	UID        string
 	Name       string
 	Artist     string
 	Album      string

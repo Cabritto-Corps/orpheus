@@ -101,6 +101,10 @@ type AppPlayer struct {
 	// request more recommendations from the same source.
 	autoplaySourceContextURI string
 
+	// tracksOrderMutated tracks whether p.state.tracks.playbackOrder diverged
+	// from canonical 0-based context order (shuffle, wrap, reorder, or remove).
+	tracksOrderMutated bool
+
 	prefetchTimer           *time.Timer
 	shuffleRefreshTimer     *time.Timer
 	connectStateTimer       *time.Timer
@@ -953,6 +957,9 @@ func (p *AppPlayer) commitTransferOnOwner(
 	}
 	p.state.queueID = highestQueueID(transferState.Queue)
 	p.installTrackList(prep.ctxTracks)
+	if !prep.refusedFallback && transferState.Options != nil && transferState.Options.ShufflingContext {
+		p.tracksOrderMutated = true
+	}
 	p.syncPlayerTrackState(prep.ctxTracks, nil)
 	p.resetQueueMetaForContext()
 	p.resetPlaybackCaches(true)

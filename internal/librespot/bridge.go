@@ -1,6 +1,13 @@
 package librespot
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+// ErrTrackOccurrenceUnavailable indicates that the requested canonical context
+// track occurrence could not be resolved or is not playable.
+var ErrTrackOccurrenceUnavailable = errors.New("selected track occurrence is unavailable")
 
 type TUICommandKind int
 
@@ -27,17 +34,20 @@ const (
 // Queue commands address entries by VISIBLE position (up-next view, current
 // entry excluded); track IDs can duplicate within a queue.
 type TUICommand struct {
-	Kind             TUICommandKind
-	URI              string
-	URIs             []string
-	Seed             []PlaybackStateQueueEntry
-	TrackID          string
-	Position         int64
-	Volume           int
-	ReqToken         int
-	QueueIndex       int
-	QueueTargetIndex int
-	ResultCh         chan<- ContextTracksResult
+	Kind               TUICommandKind
+	URI                string
+	URIs               []string
+	Seed               []PlaybackStateQueueEntry
+	TrackID            string
+	HasTrackOccurrence bool
+	TrackOccurrence    int
+	TrackUID           string
+	Position           int64
+	Volume             int
+	ReqToken           int
+	QueueIndex         int
+	QueueTargetIndex   int
+	ResultCh           chan<- ContextTracksResult
 }
 
 // ContextTracksResult replies to TUICommandGetContextTracks; ReqToken lets the
@@ -49,6 +59,7 @@ type ContextTracksResult struct {
 
 type PlaybackStateQueueEntry struct {
 	ID         string
+	UID        string
 	Name       string
 	Artist     string
 	DurationMS int

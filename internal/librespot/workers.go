@@ -49,21 +49,24 @@ const (
 )
 
 type pendingPageAction struct {
-	kind          pageActionKind
-	opGen         uint64
-	reqToken      int
-	dealerReq     *dealer.Request
-	source        string
-	forceNext     bool
-	drop          bool
-	targetTrack   *connectpb.ContextTrack
-	contextURI    string
-	trackID       string
-	targetShuffle bool
-	repeatContext *bool
-	repeatTrack   *bool
-	modes         map[string]string
-	advState      *advanceLoopState
+	kind            pageActionKind
+	opGen           uint64
+	reqToken        int
+	dealerReq       *dealer.Request
+	source          string
+	forceNext       bool
+	drop            bool
+	targetTrack     *connectpb.ContextTrack
+	contextURI      string
+	trackID         string
+	hasOccurrence   bool
+	trackOccurrence int
+	trackUID        string
+	targetShuffle   bool
+	repeatContext   *bool
+	repeatTrack     *bool
+	modes           map[string]string
+	advState        *advanceLoopState
 }
 
 type pageFetchJob struct {
@@ -336,6 +339,7 @@ func (p *AppPlayer) installTrackList(tl *tracks.List) {
 	p.clearPendingPageAction(nil)
 	stopTimer(p.queueTopUpTimer)
 	p.pageFetchInFlight = false
+	p.tracksOrderMutated = false
 	p.state.tracks = tl
 }
 

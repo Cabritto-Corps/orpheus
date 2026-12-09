@@ -24,9 +24,11 @@ import (
 )
 
 type preparedContext struct {
-	spotCtx   *connectpb.Context
-	ctxTracks *tracks.List
-	allTracks []*connectpb.ProvidedTrack
+	spotCtx          *connectpb.Context
+	ctxTracks        *tracks.List
+	allTracks        []*connectpb.ProvidedTrack
+	orderMutated     bool
+	strictOccurrence bool
 }
 
 func (p *AppPlayer) resolveAndLoadContextAsync(
@@ -34,11 +36,17 @@ func (p *AppPlayer) resolveAndLoadContextAsync(
 	skipTo skipToFunc,
 	paused, drop, wrapFromCurrent bool,
 	targetID string,
+	occurrence *trackOccurrenceTarget,
 	opGen uint64,
 	reqToken int,
 	dealerReq *dealer.Request,
 ) {
 	shuffle := p.state != nil && p.state.player != nil && p.state.player.Options != nil && p.state.player.Options.ShufflingContext
+	var occCopy *trackOccurrenceTarget
+	if occurrence != nil {
+		cp := *occurrence
+		occCopy = &cp
+	}
 	gen, opCtx, opCancel := p.beginLoad(dealerReq)
 	p.submitLoadJob(loadJob{
 		gen:       gen,
@@ -59,19 +67,24 @@ func (p *AppPlayer) resolveAndLoadContextAsync(
 					},
 				}
 			}
-			prep, err := p.prepareContextTrackList(resolveCtx, spotCtx, skipTo, shuffle, wrapFromCurrent, targetID)
+			prep, err := p.prepareContextTrackList(resolveCtx, spotCtx, skipTo, shuffle, wrapFromCurrent, targetID, occCopy)
 			if err != nil {
 				return loadOpResult{
 					err: err,
 					apply: func(ap *AppPlayer) {
 						ap.runtime.Log.WithError(err).Warn("failed preparing context track list")
-						ap.emitCommandFailure(opGen, reqToken, fmt.Sprintf("failed loading playlist: %v", err), false)
+						msg := fmt.Sprintf("failed loading playlist: %v", err)
+						if errors.Is(err, ErrTrackOccurrenceUnavailable) {
+							msg = ErrTrackOccurrenceUnavailable.Error()
+						}
+						ap.emitCommandFailure(opGen, reqToken, msg, false)
 						replyDealer(dealerReq, false)
 					},
 				}
 			}
 			return loadOpResult{
 				apply: func(ap *AppPlayer) {
+					ap.prepareLocalPlayOrigin()
 					ap.installPreparedContextOnOwner(prep, paused, drop, false, opGen, reqToken, dealerReq)
 				},
 			}
@@ -99,7 +112,7 @@ func (p *AppPlayer) loadContextAsync(
 		run: func(jobCtx context.Context) loadOpResult {
 			resolveCtx, cancel := context.WithTimeout(jobCtx, contextResolveTimeout)
 			defer cancel()
-			prep, err := p.prepareContextTrackList(resolveCtx, ctxCopy, skipTo, shuffle, wrapFromCurrent, targetID)
+			prep, err := p.prepareContextTrackList(resolveCtx, ctxCopy, skipTo, shuffle, wrapFromCurrent, targetID, nil)
 			if err != nil {
 				return loadOpResult{
 					err: err,
@@ -125,12 +138,18 @@ func (p *AppPlayer) prepareContextTrackList(
 	skipTo skipToFunc,
 	shuffle, wrapFromCurrent bool,
 	targetID string,
+	occurrence *trackOccurrenceTarget,
 ) (preparedContext, error) {
 	ctxTracks, err := p.newTrackList(ctx, spotCtx)
 	if err != nil {
 		return preparedContext{}, fmt.Errorf("failed creating track list: %w", err)
 	}
-	if skipTo == nil {
+	strictOccurrence := occurrence != nil && occurrence.hasOccurrence
+	if strictOccurrence {
+		if err := ctxTracks.Seek(ctx, occurrence.matcher()); err != nil {
+			return preparedContext{}, fmt.Errorf("%w: %w", ErrTrackOccurrenceUnavailable, err)
+		}
+	} else if skipTo == nil {
 		if err := ctxTracks.TrySeek(ctx, func(_ *connectpb.ContextTrack) bool { return true }); err != nil {
 			return preparedContext{}, fmt.Errorf("failed seeking to track: %w", err)
 		}
@@ -155,9 +174,11 @@ func (p *AppPlayer) prepareContextTrackList(
 	}
 	allTracks := ctxTracks.AllTracks(ctx)
 	return preparedContext{
-		spotCtx:   spotCtx,
-		ctxTracks: ctxTracks,
-		allTracks: allTracks,
+		spotCtx:          spotCtx,
+		ctxTracks:        ctxTracks,
+		allTracks:        allTracks,
+		orderMutated:     allowShuffle || wrapFromCurrent,
+		strictOccurrence: strictOccurrence,
 	}, nil
 }
 
@@ -279,6 +300,9 @@ func (p *AppPlayer) installPreparedContextOnOwner(
 
 	carryManualQueue(p.state.tracks, prep.ctxTracks)
 	p.installTrackList(prep.ctxTracks)
+	if prep.orderMutated {
+		p.tracksOrderMutated = true
+	}
 	p.resetQueueMetaForContext()
 	p.resetPlaybackCaches(true)
 	p.syncPlayerTrackState(prep.ctxTracks, nil)
@@ -298,6 +322,10 @@ func (p *AppPlayer) installPreparedContextOnOwner(
 		p.runtime.Log.WithField("elapsed_ms", time.Since(sweepStart).Milliseconds()).WithField("tracks", len(allTracks)).Debug("queue metadata sweep finished")
 	}()
 
+	if prep.strictOccurrence {
+		p.startTrackLoadAsync(paused, drop, false, "play_occurrence", opGen, reqToken, dealerReq, nil)
+		return
+	}
 	adv := &advanceLoopState{
 		source:    "load_context",
 		drop:      drop,
@@ -313,15 +341,20 @@ func (p *AppPlayer) installPreparedContextOnOwner(
 	p.startTrackLoadAsync(paused, drop, false, "load context", opGen, reqToken, dealerReq, adv)
 }
 
-func (p *AppPlayer) playFromCurrentContextTrackAsync(contextURI, targetID string, opGen uint64, reqToken int) {
-	if p.state != nil && p.state.player != nil && p.state.tracks != nil &&
-		strings.TrimSpace(p.state.player.ContextUri) == strings.TrimSpace(contextURI) {
+func (p *AppPlayer) playFromCurrentContextTrackAsync(contextURI string, target trackOccurrenceTarget, opGen uint64, reqToken int) {
+	canUseActive := p.state != nil && p.state.player != nil && p.state.tracks != nil &&
+		strings.TrimSpace(p.state.player.ContextUri) == strings.TrimSpace(contextURI) &&
+		(!target.hasOccurrence || target.uid != "" || p.canSeekCanonicalIndexInPlace())
+	if canUseActive {
 		eof, err := p.requestDetachedPage(pendingPageAction{
-			kind:       pageActionPlayFromTrack,
-			opGen:      opGen,
-			reqToken:   reqToken,
-			contextURI: contextURI,
-			trackID:    targetID,
+			kind:            pageActionPlayFromTrack,
+			opGen:           opGen,
+			reqToken:        reqToken,
+			contextURI:      contextURI,
+			trackID:         target.trackID,
+			hasOccurrence:   target.hasOccurrence,
+			trackOccurrence: target.index,
+			trackUID:        target.uid,
 		}, contextResolveTimeout)
 		if err != nil {
 			p.emitCommandFailure(opGen, reqToken, fmt.Sprintf("failed loading context pages: %v", err), false)
@@ -330,25 +363,36 @@ func (p *AppPlayer) playFromCurrentContextTrackAsync(contextURI, targetID string
 		if !eof {
 			return
 		}
-		if p.seekCurrentContextTrack(context.Background(), contextURI, targetID) {
+		if p.seekCurrentContextTrack(context.Background(), contextURI, target) {
 			p.prepareLocalPlayOrigin()
 			golibrespot.SetPaused(p.state.player, false)
 			p.bumpPrefetchGeneration()
 			p.syncPlayerTrackState(p.state.tracks, nil)
 			p.resetTrackTransitionPosition()
-			p.startTrackLoadAsync(false, true, false, "play loaded context track", opGen, reqToken, nil, nil)
+			reason := "play loaded context track"
+			if target.hasOccurrence {
+				reason = "play_occurrence"
+			}
+			p.startTrackLoadAsync(false, true, false, reason, opGen, reqToken, nil, nil)
 			return
 		}
 	}
-	p.prepareLocalPlayOrigin()
-	skipTo := func(track *connectpb.ContextTrack) bool {
-		return golibrespot.NormalizeSpotifyId(track.Uri) == targetID
+	if target.hasOccurrence {
+		p.resolveAndLoadContextAsync(contextURI, nil, false, true, true, target.trackID, &target, opGen, reqToken, nil)
+		return
 	}
-	p.resolveAndLoadContextAsync(contextURI, skipTo, false, true, true, targetID, opGen, reqToken, nil)
+	p.prepareLocalPlayOrigin()
+	p.resolveAndLoadContextAsync(contextURI, target.matcher(), false, true, true, target.trackID, nil, opGen, reqToken, nil)
 }
 
 func (p *AppPlayer) continuePlayFromTrackAsync(action *pendingPageAction) {
-	p.playFromCurrentContextTrackAsync(action.contextURI, action.trackID, action.opGen, action.reqToken)
+	target := trackOccurrenceTarget{
+		trackID:       action.trackID,
+		hasOccurrence: action.hasOccurrence,
+		index:         action.trackOccurrence,
+		uid:           action.trackUID,
+	}
+	p.playFromCurrentContextTrackAsync(action.contextURI, target, action.opGen, action.reqToken)
 }
 
 func (p *AppPlayer) skipPrevAsync(allowSeeking bool, opGen uint64, reqToken int, dealerReq *dealer.Request) error {
@@ -908,6 +952,19 @@ func (p *AppPlayer) handleTrackLoadFailureOnOwner(
 		if p.stepAdvanceCandidateAsync(adv) {
 			p.continueAdvanceLoop(adv)
 		}
+		return
+	}
+	if reason == "play_occurrence" && isUnplayableMediaError(err) {
+		p.advanceInFlight.Store(false)
+		if p.primaryStream != nil {
+			p.state.player.IsBuffering = false
+			golibrespot.SetPaused(p.state.player, prevPaused)
+		} else {
+			p.setPlayerTransportState(false, false, false)
+		}
+		p.runtime.Log.WithError(err).WithField("uri", uri).Warn("selected track occurrence is unavailable")
+		p.emitCommandFailure(opGen, reqToken, ErrTrackOccurrenceUnavailable.Error(), false)
+		replyDealer(dealerReq, false)
 		return
 	}
 	p.advanceInFlight.Store(false)
