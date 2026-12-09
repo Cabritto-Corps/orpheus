@@ -1,8 +1,6 @@
 package librespot
 
 import (
-	"net/http"
-
 	golibrespot "github.com/elxgy/go-librespot"
 	"github.com/elxgy/go-librespot/sessionconfig"
 
@@ -79,7 +77,7 @@ func NewRuntime(cfg *Config, appState *golibrespot.AppState, log golibrespot.Log
 	return &Runtime{
 		Log:             log,
 		Cfg:             cfg,
-		Client:          &http.Client{Timeout: httpClientTimeout},
+		Client:          golibrespot.NewHttpClient(),
 		DeviceId:        deviceID,
 		DeviceType:      deviceType,
 		State:           appState,

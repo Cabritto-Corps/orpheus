@@ -121,16 +121,20 @@ func newSkipTestStream(t *testing.T, uri string, durationMs int32) (*player.Stre
 func newSkipTestPlayer(t *testing.T, pl *player.Player, uris []string) (*AppPlayer, <-chan *PlaybackStateUpdate) {
 	t.Helper()
 
-	tracksInCtx := make([]*connectpb.ContextTrack, 0, len(uris))
-	for _, uri := range uris {
-		tracksInCtx = append(tracksInCtx, &connectpb.ContextTrack{Uri: uri})
-	}
-	tl, err := tracks.NewTrackListFromContext(context.Background(), &golibrespot.NullLogger{}, nil, &connectpb.Context{
-		Uri:   "spotify:playlist:test",
-		Pages: []*connectpb.ContextPage{{Tracks: tracksInCtx}},
-	}, 0)
-	if err != nil {
-		t.Fatalf("new track list: %v", err)
+	var tl *tracks.List
+	if len(uris) > 0 {
+		tracksInCtx := make([]*connectpb.ContextTrack, 0, len(uris))
+		for _, uri := range uris {
+			tracksInCtx = append(tracksInCtx, &connectpb.ContextTrack{Uri: uri})
+		}
+		var err error
+		tl, err = tracks.NewTrackListFromContext(context.Background(), &golibrespot.NullLogger{}, nil, &connectpb.Context{
+			Uri:   "spotify:playlist:test",
+			Pages: []*connectpb.ContextPage{{Tracks: tracksInCtx}},
+		}, 0)
+		if err != nil {
+			t.Fatalf("new track list: %v", err)
+		}
 	}
 
 	updates := make(chan *PlaybackStateUpdate, 8)
@@ -164,9 +168,11 @@ func newSkipTestPlayer(t *testing.T, pl *player.Player, uris []string) (*AppPlay
 		player: golibrespot.NewPlayerState(),
 		tracks: tl,
 	}
-	// A fresh track list has no current track until playback starts on it.
-	tl.GoStart(context.Background())
-	p.syncPlayerTrackState(tl, nil)
+	if tl != nil {
+		// A fresh track list has no current track until playback starts on it.
+		tl.GoStart(context.Background())
+		p.syncPlayerTrackState(tl, nil)
+	}
 	return p, updates
 }
 

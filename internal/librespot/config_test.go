@@ -2,9 +2,11 @@ package librespot
 
 import (
 	"fmt"
+	"net/http"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	golibrespot "github.com/elxgy/go-librespot"
 
@@ -108,5 +110,31 @@ func TestNewPlayerOptionsPropagatesAudioSettings(t *testing.T) {
 		if len(warnings) == 0 {
 			t.Fatalf("expected warning when falling back from unsupported backend %q", unsupported)
 		}
+	}
+}
+
+func TestNewRuntimeConfiguresHTTP2Keepalive(t *testing.T) {
+	rt, err := NewRuntime(nil, nil, noopLogger{}, nil)
+	if err != nil {
+		t.Fatalf("NewRuntime() error = %v", err)
+	}
+	if rt.Client == nil {
+		t.Fatal("rt.Client = nil, want configured HTTP client")
+	}
+	if rt.Client.Timeout != 30*time.Second {
+		t.Fatalf("rt.Client.Timeout = %v, want 30s", rt.Client.Timeout)
+	}
+	tr, ok := rt.Client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("rt.Client.Transport = %T, want *http.Transport", rt.Client.Transport)
+	}
+	if tr.HTTP2 == nil {
+		t.Fatal("tr.HTTP2 = nil, want HTTP/2 keepalive config")
+	}
+	if tr.HTTP2.SendPingTimeout <= 0 {
+		t.Fatalf("tr.HTTP2.SendPingTimeout = %v, want > 0", tr.HTTP2.SendPingTimeout)
+	}
+	if tr.HTTP2.PingTimeout <= 0 {
+		t.Fatalf("tr.HTTP2.PingTimeout = %v, want > 0", tr.HTTP2.PingTimeout)
 	}
 }

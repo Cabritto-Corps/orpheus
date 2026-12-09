@@ -10,7 +10,7 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94
 	github.com/charmbracelet/x/ansi v0.12.0
-	github.com/elxgy/go-librespot v0.0.0-20261209042704-7e0f60092cb8
+	github.com/elxgy/go-librespot v0.0.0-20261209133912-796f1a7f6dac
 	github.com/joho/godotenv v1.5.1
 	github.com/muesli/termenv v0.16.0
 	github.com/sirupsen/logrus v1.10.2
@@ -18,7 +18,7 @@ require (
 	github.com/zmb3/spotify/v2 v2.4.3
 	golang.org/x/image v0.48.0
 	golang.org/x/oauth2 v0.38.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	google.golang.org/protobuf v1.36.12
 )
 
@@ -42,7 +42,7 @@ require (
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
 	github.com/sahilm/fuzzy v0.1.3 // indirect
 	github.com/stretchr/objx v0.8.0 // indirect
-	github.com/xlab/vorbis-go v0.0.0-20210911202351-b5b85f1ec645 // indirect
+	github.com/xlab/vorbis-go v0.0.0-20261030222552-cfbc67241c69 // indirect
 	github.com/xo/terminfo v1.3.1 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
