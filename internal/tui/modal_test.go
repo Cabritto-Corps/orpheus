@@ -199,7 +199,7 @@ func TestModalFrameAsciiBackdropClean(t *testing.T) {
 	if scrimSeq != "" && strings.Contains(out, scrimSeq) {
 		t.Fatal("ASCII modal backdrop emitted scrim background sequences")
 	}
-	topBackdrop := strings.Split(out, "\n")[0]
+	topBackdrop, _, _ := strings.Cut(out, "\n")
 	if strings.Contains(topBackdrop, "\x1b[") || strings.Trim(topBackdrop, " ") != "" {
 		t.Fatalf("ASCII modal backdrop row was not plain spaces: %q", topBackdrop)
 	}

@@ -387,9 +387,7 @@ func newTestDealerRequest(t *testing.T) (*dealer.Request, <-chan bool) {
 		if err != nil {
 			return
 		}
-		srvWG.Add(1)
-		go func() {
-			defer srvWG.Done()
+		srvWG.Go(func() {
 			defer conn.Close()
 
 			sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
@@ -481,7 +479,7 @@ func newTestDealerRequest(t *testing.T) (*dealer.Request, <-chan bool) {
 					}
 				}
 			}
-		}()
+		})
 	}))
 	t.Cleanup(func() {
 		srv.Close()
