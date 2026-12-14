@@ -2215,3 +2215,97 @@ func TestRunSkipThenQueueAddKeepsPromotedSecondaryOpen(t *testing.T) {
 		return u.TrackID == golibrespot.NormalizeSpotifyId(q1) && u.Playing && u.Error == ""
 	})
 }
+
+func TestRunLikedSongsContext(t *testing.T) {
+	for _, tc := range []struct{ name, username, resolved, returned string }{
+		{"named", "alice", "spotify:user:alice:collection", "spotify:collection:tracks"},
+		{"anonymous", "", "spotify:collection:tracks", "spotify:collection:tracks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u1, u2 := makeTrackURI(1), makeTrackURI(2)
+			h := newRunHarness(t, []string{u1})
+			h.player.sess = fakeSession{events: noopEventManager{}, username: tc.username}
+			calls := make(chan string, 8)
+			h.player.resolveContextFn = func(_ context.Context, uri string) (*connectpb.Context, error) {
+				calls <- uri
+				returned := tc.returned
+				if strings.HasPrefix(uri, "spotify:user:other:") {
+					returned = uri
+				}
+				return &connectpb.Context{Uri: returned, Pages: []*connectpb.ContextPage{{Tracks: []*connectpb.ContextTrack{
+					{Uri: u1, Uid: "one", Metadata: map[string]string{"title": "One"}},
+					{Uri: u2, Uid: "two", Metadata: map[string]string{"title": "Two"}},
+				}}}}, nil
+			}
+			h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+				s, _ := newControllableTestStream(t, id.Uri(), 60000)
+				return s, nil
+			}
+			h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+			h.start(t)
+			results := make(chan ContextTracksResult, 1)
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandGetContextTracks, URI: "spotify:collection", ReqToken: 41, ResultCh: results}
+			select {
+			case got := <-results:
+				if got.ReqToken != 41 || len(got.Entries) != 2 || got.Entries[0].UID != "one" || got.Entries[1].UID != "two" {
+					t.Fatalf("listing: %+v", got)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("listing timed out")
+			}
+			if got := <-calls; got != tc.resolved {
+				t.Fatalf("listing URI %q", got)
+			}
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContextFromTrack, URI: "spotify:collection", TrackID: golibrespot.NormalizeSpotifyId(u2), HasTrackOccurrence: true, TrackOccurrence: 1, TrackUID: "two", ReqToken: 42}
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+				return u.Playing && u.TrackID == golibrespot.NormalizeSpotifyId(u2) && u.ContextURI == tc.returned
+			})
+			if got := <-calls; got != tc.resolved {
+				t.Fatalf("popup URI %q", got)
+			}
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContext, URI: "spotify:collection", ReqToken: 43}
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+				return u.Playing && u.TrackID == golibrespot.NormalizeSpotifyId(u1) && u.ContextURI == tc.returned
+			})
+			if got := <-calls; got != tc.resolved {
+				t.Fatalf("library URI %q", got)
+			}
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContextFromTrack, URI: "spotify:collection", TrackID: golibrespot.NormalizeSpotifyId(u2), HasTrackOccurrence: true, TrackOccurrence: 1, TrackUID: "two", ReqToken: 44}
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+				return u.Playing && u.TrackID == golibrespot.NormalizeSpotifyId(u2) && u.ContextURI == tc.returned
+			})
+			select {
+			case got := <-calls:
+				t.Fatalf("unexpected active-list resolve %q", got)
+			default:
+			}
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContextFromTrack, URI: "spotify:user:other:collection", TrackID: golibrespot.NormalizeSpotifyId(u1), HasTrackOccurrence: true, TrackUID: "one", ReqToken: 45}
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool { return u.ContextURI == "spotify:user:other:collection" && u.Playing })
+			if got := <-calls; got != "spotify:user:other:collection" {
+				t.Fatalf("foreign URI %q", got)
+			}
+		})
+	}
+}
+
+func TestLikedSongsDealerContextAliases(t *testing.T) {
+	p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), []string{makeTrackURI(1)})
+	p.sess = fakeSession{events: noopEventManager{}, username: "alice"}
+	p.state.player.ContextUri = "spotify:user:alice:collection"
+	var req dealer.RequestPayload
+	req.Command.Endpoint = "update_context"
+	req.Command.Context = &connectpb.Context{Uri: "spotify:collection:tracks", Metadata: map[string]string{"alias": "accepted"}}
+	if err := p.handlePlayerCommand(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if p.state.player.ContextMetadata["alias"] != "accepted" {
+		t.Fatal("local alias rejected")
+	}
+	req.Command.Context = &connectpb.Context{Uri: "spotify:user:other:collection", Metadata: map[string]string{"foreign": "wrong"}}
+	if err := p.handlePlayerCommand(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if p.state.player.ContextMetadata["foreign"] != "" {
+		t.Fatal("foreign collection accepted")
+	}
+}

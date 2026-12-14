@@ -343,7 +343,7 @@ func (p *AppPlayer) installPreparedContextOnOwner(
 
 func (p *AppPlayer) playFromCurrentContextTrackAsync(contextURI string, target trackOccurrenceTarget, opGen uint64, reqToken int) {
 	canUseActive := p.state != nil && p.state.player != nil && p.state.tracks != nil &&
-		strings.TrimSpace(p.state.player.ContextUri) == strings.TrimSpace(contextURI) &&
+		p.sameContextURI(strings.TrimSpace(p.state.player.ContextUri), strings.TrimSpace(contextURI)) &&
 		(!target.hasOccurrence || target.uid != "" || p.canSeekCanonicalIndexInPlace())
 	if canUseActive {
 		eof, err := p.requestDetachedPage(pendingPageAction{

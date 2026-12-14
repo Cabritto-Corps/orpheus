@@ -591,7 +591,28 @@ func (p *AppPlayer) persistVolumeValue(val uint32) {
 	}
 }
 
+func (p *AppPlayer) normalizeContextURI(uri string) string {
+	if uri != "spotify:collection" {
+		return uri
+	}
+	if p.sess != nil && p.sess.Username() != "" {
+		return "spotify:user:" + p.sess.Username() + ":collection"
+	}
+	return "spotify:collection:tracks"
+}
+
+func (p *AppPlayer) sameContextURI(a, b string) bool {
+	if a == "spotify:collection:tracks" {
+		a = "spotify:collection"
+	}
+	if b == "spotify:collection:tracks" {
+		b = "spotify:collection"
+	}
+	return p.normalizeContextURI(a) == p.normalizeContextURI(b)
+}
+
 func (p *AppPlayer) resolveContext(ctx context.Context, uri string) (*connectpb.Context, error) {
+	uri = p.normalizeContextURI(uri)
 	if p.resolveContextFn != nil {
 		return p.resolveContextFn(ctx, uri)
 	}

@@ -153,7 +153,7 @@ func (p *AppPlayer) handleTUIContextCommand(ctx context.Context, cmd TUICommand)
 			bgCtx, cancel := context.WithTimeout(p.ownerContext(), contextTracksBgTimeout)
 			defer cancel()
 
-			spotCtx, err := p.sess.Spclient().ContextResolve(bgCtx, uri)
+			spotCtx, err := p.resolveContext(bgCtx, uri)
 			if err != nil {
 				if bgCtx.Err() == nil {
 					p.runtime.Log.WithError(err).Error("failed resolving context for tracks")
@@ -317,7 +317,7 @@ func (p *AppPlayer) canSeekCanonicalIndexInPlace() bool {
 
 func (p *AppPlayer) seekCurrentContextTrack(ctx context.Context, contextURI string, target trackOccurrenceTarget) bool {
 	if p == nil || p.state == nil || p.state.player == nil || p.state.tracks == nil ||
-		strings.TrimSpace(p.state.player.ContextUri) != strings.TrimSpace(contextURI) {
+		!p.sameContextURI(strings.TrimSpace(p.state.player.ContextUri), strings.TrimSpace(contextURI)) {
 		return false
 	}
 	if target.trackID == "" {
@@ -333,7 +333,7 @@ func (p *AppPlayer) seekCurrentContextTrack(ctx context.Context, contextURI stri
 		p.state.tracks.SetPlayingQueue(false)
 		return true
 	}
-	typ := golibrespot.InferSpotifyIdTypeFromContextUri(contextURI)
+	typ := golibrespot.InferSpotifyIdTypeFromContextUri(p.state.player.ContextUri)
 	ctxTarget := &connectpb.ContextTrack{Uri: "spotify:track:" + target.trackID}
 	if p.state.tracks.Seek(ctx, tracks.ContextTrackComparator(typ, ctxTarget)) != nil {
 		return false
