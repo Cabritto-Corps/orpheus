@@ -15,6 +15,7 @@ import (
 
 	golibrespot "github.com/elxgy/go-librespot"
 	"github.com/elxgy/go-librespot/ap"
+	"github.com/elxgy/go-librespot/audio"
 	"github.com/elxgy/go-librespot/dealer"
 	"github.com/elxgy/go-librespot/player"
 	connectpb "github.com/elxgy/go-librespot/proto/spotify/connectstate"
@@ -867,35 +868,39 @@ func TestExpiredStagedStreamBypassedForFreshLoad(t *testing.T) {
 }
 
 func TestSaturatedPlaybackChannelRetainsAndRedeliversTerminalError(t *testing.T) {
-	p, ch := newStopRecoveryTestPlayer(t)
-	// Saturate the playback state channel completely.
-	for len(ch) < cap(ch) {
-		ch <- &PlaybackStateUpdate{TrackID: "filler"}
-	}
+	for _, message := range []string{"playback stopped: no playable tracks available", "Spotify throttled (2). Retry later"} {
+		t.Run(message, func(t *testing.T) {
+			p, ch := newStopRecoveryTestPlayer(t)
+			// Saturate the playback state channel completely.
+			for len(ch) < cap(ch) {
+				ch <- &PlaybackStateUpdate{TrackID: "filler"}
+			}
 
-	p.emitCommandFailure(42, 99, "playback stopped: no playable tracks available", true)
-	if !p.pendingResultRetry || p.pendingRetryErr == nil {
-		t.Fatal("expected dropped terminal failure to arm retry with retained error")
-	}
+			p.emitCommandFailure(42, 99, message, true)
+			if !p.pendingResultRetry || p.pendingRetryErr == nil {
+				t.Fatal("expected dropped terminal failure to arm retry with retained error")
+			}
 
-	// Drain the channel and run drop recovery.
-	for len(ch) > 0 {
-		<-ch
-	}
-	p.maybeEmitAfterDrop()
+			// Drain the channel and run drop recovery.
+			for len(ch) > 0 {
+				<-ch
+			}
+			p.maybeEmitAfterDrop()
 
-	var sawSnapshot, sawErr bool
-	for len(ch) > 0 {
-		u := <-ch
-		if u.Error == "" && u.QueueIncluded {
-			sawSnapshot = true
-		}
-		if u.Error == "playback stopped: no playable tracks available" && u.TerminalError && u.OpGen == 42 && u.ReqToken == 99 {
-			sawErr = true
-		}
-	}
-	if !sawSnapshot || !sawErr {
-		t.Fatalf("expected both full snapshot (%t) and retained correlated terminal error (%t) after drain", sawSnapshot, sawErr)
+			var sawSnapshot, sawErr bool
+			for len(ch) > 0 {
+				u := <-ch
+				if u.Error == "" && u.QueueIncluded {
+					sawSnapshot = true
+				}
+				if u.Error == message && u.TerminalError && u.OpGen == 42 && u.ReqToken == 99 {
+					sawErr = true
+				}
+			}
+			if !sawSnapshot || !sawErr {
+				t.Fatalf("expected both full snapshot (%t) and retained correlated terminal error (%t) after drain", sawSnapshot, sawErr)
+			}
+		})
 	}
 }
 
@@ -2213,5 +2218,314 @@ func TestRunSkipThenQueueAddKeepsPromotedSecondaryOpen(t *testing.T) {
 	srcU2.triggerEOF()
 	waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
 		return u.TrackID == golibrespot.NormalizeSpotifyId(q1) && u.Playing && u.Error == ""
+	})
+}
+
+func TestRunLikedSongsContext(t *testing.T) {
+	for _, tc := range []struct{ name, username, resolved, returned string }{
+		{"named", "alice", "spotify:user:alice:collection", "spotify:collection:tracks"},
+		{"anonymous", "", "spotify:collection:tracks", "spotify:collection:tracks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u1, u2 := makeTrackURI(1), makeTrackURI(2)
+			h := newRunHarness(t, []string{u1})
+			h.player.sess = fakeSession{events: noopEventManager{}, username: tc.username}
+			calls := make(chan string, 8)
+			h.player.resolveContextFn = func(_ context.Context, uri string) (*connectpb.Context, error) {
+				calls <- uri
+				returned := tc.returned
+				if strings.HasPrefix(uri, "spotify:user:other:") {
+					returned = uri
+				}
+				return &connectpb.Context{Uri: returned, Pages: []*connectpb.ContextPage{{Tracks: []*connectpb.ContextTrack{
+					{Uri: u1, Uid: "one", Metadata: map[string]string{"title": "One"}},
+					{Uri: u2, Uid: "two", Metadata: map[string]string{"title": "Two"}},
+				}}}}, nil
+			}
+			h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+				s, _ := newControllableTestStream(t, id.Uri(), 60000)
+				return s, nil
+			}
+			h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+			h.start(t)
+			results := make(chan ContextTracksResult, 1)
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandGetContextTracks, URI: "spotify:collection", ReqToken: 41, ResultCh: results}
+			select {
+			case got := <-results:
+				if got.ReqToken != 41 || len(got.Entries) != 2 || got.Entries[0].UID != "one" || got.Entries[1].UID != "two" {
+					t.Fatalf("listing: %+v", got)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("listing timed out")
+			}
+			if got := <-calls; got != tc.resolved {
+				t.Fatalf("listing URI %q", got)
+			}
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContextFromTrack, URI: "spotify:collection", TrackID: golibrespot.NormalizeSpotifyId(u2), HasTrackOccurrence: true, TrackOccurrence: 1, TrackUID: "two", ReqToken: 42}
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+				return u.Playing && u.TrackID == golibrespot.NormalizeSpotifyId(u2) && u.ContextURI == tc.returned
+			})
+			if got := <-calls; got != tc.resolved {
+				t.Fatalf("popup URI %q", got)
+			}
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContext, URI: "spotify:collection", ReqToken: 43}
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+				return u.Playing && u.TrackID == golibrespot.NormalizeSpotifyId(u1) && u.ContextURI == tc.returned
+			})
+			if got := <-calls; got != tc.resolved {
+				t.Fatalf("library URI %q", got)
+			}
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContextFromTrack, URI: "spotify:collection", TrackID: golibrespot.NormalizeSpotifyId(u2), HasTrackOccurrence: true, TrackOccurrence: 1, TrackUID: "two", ReqToken: 44}
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool {
+				return u.Playing && u.TrackID == golibrespot.NormalizeSpotifyId(u2) && u.ContextURI == tc.returned
+			})
+			select {
+			case got := <-calls:
+				t.Fatalf("unexpected active-list resolve %q", got)
+			default:
+			}
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContextFromTrack, URI: "spotify:user:other:collection", TrackID: golibrespot.NormalizeSpotifyId(u1), HasTrackOccurrence: true, TrackUID: "one", ReqToken: 45}
+			waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool { return u.ContextURI == "spotify:user:other:collection" && u.Playing })
+			if got := <-calls; got != "spotify:user:other:collection" {
+				t.Fatalf("foreign URI %q", got)
+			}
+		})
+	}
+}
+
+func TestLikedSongsDealerContextAliases(t *testing.T) {
+	p, _ := newSkipTestPlayer(t, newPipeBackedPlayer(t), []string{makeTrackURI(1)})
+	p.sess = fakeSession{events: noopEventManager{}, username: "alice"}
+	p.state.player.ContextUri = "spotify:user:alice:collection"
+	var req dealer.RequestPayload
+	req.Command.Endpoint = "update_context"
+	req.Command.Context = &connectpb.Context{Uri: "spotify:collection:tracks", Metadata: map[string]string{"alias": "accepted"}}
+	if err := p.handlePlayerCommand(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if p.state.player.ContextMetadata["alias"] != "accepted" {
+		t.Fatal("local alias rejected")
+	}
+	req.Command.Context = &connectpb.Context{Uri: "spotify:user:other:collection", Metadata: map[string]string{"foreign": "wrong"}}
+	if err := p.handlePlayerCommand(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if p.state.player.ContextMetadata["foreign"] != "" {
+		t.Fatal("foreign collection accepted")
+	}
+}
+
+func TestRunAudioKeyRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, product, want string
+		codes               []int
+		wantLoads           int32
+	}{
+		{"one_skip", "premium", "", []int{1, 0}, 2},
+		{"two_skips", "premium", "", []int{1, 1, 0}, 3},
+		{"paid_three", "premium", "Possible PlayPlay (1). See orpheus.log", []int{1, 1, 1, 0}, 3},
+		{"free_one", " FrEe ", "Free account: Spotify Premium required", []int{1}, 1},
+		{"unknown_one", "other", "Audio key denied (1). See orpheus.log", []int{1}, 1},
+		{"missing_product", "", "Audio key denied (1). See orpheus.log", []int{1}, 1},
+		{"open", "open", "Free account: Spotify Premium required", []int{1}, 1},
+		{"family", "family", "Possible PlayPlay (1). See orpheus.log", []int{1}, 1},
+		{"duo", "duo", "Possible PlayPlay (1). See orpheus.log", []int{1}, 1},
+		{"student", "student", "Possible PlayPlay (1). See orpheus.log", []int{1}, 1},
+		{"repeat_cycle", "premium", "Possible PlayPlay (1). See orpheus.log", []int{1, 1}, 2},
+		{"throttle", "premium", "Spotify throttled (2). Retry later", []int{2, 0}, 1},
+		{"other", "premium", "Key code 42 denied. See orpheus.log", []int{42}, 1},
+		{"streak_reset", "premium", "", []int{1, 1, -1, 1, 1, 0}, 6},
+		{"other_cap", "premium", "Key code 42 denied. See orpheus.log", []int{42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 0}, 10},
+		{"ordinary_cap", "premium", "playback stopped: no playable tracks available", []int{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0}, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRunHarness(t, []string{makeTrackURI(99)})
+			h.player.state.player.Options.RepeatingContext = tc.name == "repeat_cycle"
+			var loads atomic.Int32
+			ctx := &connectpb.Context{Uri: "spotify:playlist:key-test", Pages: []*connectpb.ContextPage{{}}}
+			for i := range tc.codes {
+				ctx.Pages[0].Tracks = append(ctx.Pages[0].Tracks, &connectpb.ContextTrack{Uri: makeTrackURI(i + 1)})
+			}
+			h.player.resolveContextFn = func(context.Context, string) (*connectpb.Context, error) { return ctx, nil }
+			h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+				index := loads.Add(1) - 1
+				if int(index) >= len(tc.codes) {
+					s, _ := newControllableTestStream(t, id.Uri(), 60000)
+					return s, nil
+				}
+				switch code := tc.codes[index]; {
+				case code < 0:
+					return nil, golibrespot.ErrMediaRestricted
+				case code > 0:
+					return nil, errors.Join(golibrespot.ErrMediaRestricted, &audio.KeyProviderError{Code: uint16(code)})
+				default:
+					s, _ := newControllableTestStream(t, id.Uri(), 60000)
+					return s, nil
+				}
+			}
+			h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+			h.start(t)
+			if tc.name != "missing_product" {
+				h.apCh <- ap.Packet{Type: ap.PacketTypeProductInfo, Payload: []byte("<products><product><type>" + tc.product + "</type></product></products>")}
+				deadline := time.Now().Add(2 * time.Second)
+				for h.player.prodInfoSnapshot() == nil {
+					if time.Now().After(deadline) {
+						t.Fatal("product packet not processed")
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+			select {
+			case u := <-h.updates:
+				if u.Error != "" {
+					t.Fatalf("product packet emitted error: %+v", u)
+				}
+			default:
+			}
+			h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContext, URI: ctx.Uri, ReqToken: 73}
+			got := waitForUpdate(t, h.updates, 3*time.Second, func(u *PlaybackStateUpdate) bool {
+				if tc.want != "" {
+					return u.TerminalError && u.Error == tc.want
+				}
+				return u.Playing && u.TrackID == golibrespot.NormalizeSpotifyId(makeTrackURI(len(tc.codes))) && u.Error == ""
+			})
+			if tc.want != "" && (got.ReqToken != 73 || got.OpGen == 0) {
+				t.Fatalf("correlation: %+v", got)
+			}
+			if tc.want != "" && loads.Load() != tc.wantLoads {
+				t.Fatalf("loads=%d want %d", loads.Load(), tc.wantLoads)
+			}
+			if tc.name == "throttle" {
+				h.setStreamFn(func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+					s, _ := newControllableTestStream(t, id.Uri(), 60000)
+					return s, nil
+				})
+				h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayTrack, URI: makeTrackURI(1), ReqToken: 74}
+				waitForUpdate(t, h.updates, 3*time.Second, func(u *PlaybackStateUpdate) bool {
+					return u.Playing && u.TrackID == golibrespot.NormalizeSpotifyId(makeTrackURI(1)) && u.Error == ""
+				})
+			}
+		})
+	}
+}
+
+func TestRunAudioKeyRefusalsStrictOccurrenceRetainsPrimary(t *testing.T) {
+	u1, u2 := makeTrackURI(1), makeTrackURI(2)
+	h := newRunHarness(t, []string{u1})
+	ctx := &connectpb.Context{Uri: "spotify:playlist:key-direct", Pages: []*connectpb.ContextPage{{Tracks: []*connectpb.ContextTrack{{Uri: u1, Uid: "one"}, {Uri: u2, Uid: "two"}}}}}
+	tl, err := tracks.NewTrackListFromContext(context.Background(), noopLogger{}, nil, ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tl.GoStart(context.Background()) {
+		t.Fatal("missing first track")
+	}
+	h.player.state.player.ContextUri = ctx.Uri
+	seedActiveControllablePrimary(t, h, tl, u1, 60000, 0)
+	h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+		if id.Uri() == u2 {
+			return nil, errors.Join(golibrespot.ErrMediaRestricted, &audio.KeyProviderError{Code: 1})
+		}
+		s, _ := newControllableTestStream(t, id.Uri(), 60000)
+		return s, nil
+	}
+	h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+	h.start(t)
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContextFromTrack, URI: ctx.Uri, TrackID: golibrespot.NormalizeSpotifyId(u2), HasTrackOccurrence: true, TrackOccurrence: 1, TrackUID: "two", ReqToken: 82}
+	u := waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool { return u.Error == "Audio key denied (1). See orpheus.log" })
+	if u.TerminalError || !u.Playing || u.ReqToken != 82 {
+		t.Fatalf("primary not retained: %+v", u)
+	}
+}
+
+func TestRunAudioKeyRefusalsAcrossDetachedPage(t *testing.T) {
+	u1, u2, u3, u4 := makeTrackURI(1), makeTrackURI(2), makeTrackURI(3), makeTrackURI(4)
+	sp := newTestSpclient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(&connectpb.ContextPage{PageUrl: "hm://page/1", Tracks: []*connectpb.ContextTrack{{Uri: u3}, {Uri: u4}}})
+	})
+	tl, err := tracks.NewTrackListFromContext(context.Background(), noopLogger{}, sp, &connectpb.Context{Uri: "spotify:playlist:paged-key", Pages: []*connectpb.ContextPage{{PageUrl: "hm://page/0", NextPageUrl: "hm://page/1", Tracks: []*connectpb.ContextTrack{{Uri: u1}, {Uri: u2}}}}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tl.GoNext(context.Background()) {
+		t.Fatal("missing first track")
+	}
+	h := newRunHarness(t, []string{u1})
+	seedActiveControllablePrimary(t, h, tl, u1, 60000, 0)
+	h.player.newStreamFn = func(_ context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+		if id.Uri() == u2 || id.Uri() == u3 {
+			return nil, errors.Join(golibrespot.ErrMediaRestricted, &audio.KeyProviderError{Code: 1})
+		}
+		s, _ := newControllableTestStream(t, id.Uri(), 60000)
+		return s, nil
+	}
+	h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+	h.start(t)
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandSkipNext}
+	waitForUpdate(t, h.updates, 3*time.Second, func(u *PlaybackStateUpdate) bool {
+		return u.TrackID == golibrespot.NormalizeSpotifyId(u4) && u.Playing && u.Error == ""
+	})
+}
+
+func TestRunAudioKeyRefusalsStrictOccurrenceWithoutPrimary(t *testing.T) {
+	u1 := makeTrackURI(1)
+	h := newRunHarness(t, []string{u1})
+	ctx := &connectpb.Context{Uri: "spotify:playlist:direct-key", Pages: []*connectpb.ContextPage{{Tracks: []*connectpb.ContextTrack{{Uri: u1, Uid: "one"}}}}}
+	h.player.resolveContextFn = func(context.Context, string) (*connectpb.Context, error) { return ctx, nil }
+	h.player.newStreamFn = func(context.Context, golibrespot.SpotifyId, int64) (*player.Stream, error) {
+		return nil, errors.Join(golibrespot.ErrMediaRestricted, &audio.KeyProviderError{Code: 2})
+	}
+	h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+	h.start(t)
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayContextFromTrack, URI: ctx.Uri, TrackID: golibrespot.NormalizeSpotifyId(u1), HasTrackOccurrence: true, TrackUID: "one", ReqToken: 85}
+	u := waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool { return u.Error == "Spotify throttled (2). Retry later" })
+	if !u.TerminalError || u.Playing || u.ReqToken != 85 {
+		t.Fatalf("direct failure: %+v", u)
+	}
+}
+
+func TestRunAudioKeyRefusalsOutputRetryStops(t *testing.T) {
+	u1 := makeTrackURI(1)
+	h := newRunHarness(t, []string{u1})
+	h.player.outputRecreateOnPlay = true
+	h.player.newStreamFn = func(context.Context, golibrespot.SpotifyId, int64) (*player.Stream, error) {
+		return nil, errors.Join(golibrespot.ErrMediaRestricted, &audio.KeyProviderError{Code: 2})
+	}
+	h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+	h.start(t)
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandResume, ReqToken: 86}
+	u := waitForUpdate(t, h.updates, 2*time.Second, func(u *PlaybackStateUpdate) bool { return u.Error == "Spotify throttled (2). Retry later" })
+	if !u.TerminalError || u.Playing || u.ReqToken != 86 {
+		t.Fatalf("output retry: %+v", u)
+	}
+}
+
+func TestRunAudioKeyRefusalsSupersededLoadDoesNotStopReplacement(t *testing.T) {
+	u1, u2 := makeTrackURI(1), makeTrackURI(2)
+	h := newRunHarness(t, []string{u1})
+	started := make(chan struct{})
+	h.player.newStreamFn = func(ctx context.Context, id golibrespot.SpotifyId, _ int64) (*player.Stream, error) {
+		if id.Uri() == u1 {
+			close(started)
+			<-ctx.Done()
+			return nil, errors.Join(golibrespot.ErrMediaRestricted, &audio.KeyProviderError{Code: 1})
+		}
+		s, _ := newControllableTestStream(t, id.Uri(), 60000)
+		return s, nil
+	}
+	h.player.putConnectStateFn = func(context.Context, connectPutJob) error { return nil }
+	h.start(t)
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayTrack, URI: u1, ReqToken: 90}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first load did not start")
+	}
+	h.tuiCmdCh <- TUICommand{Kind: TUICommandPlayTrack, URI: u2, ReqToken: 91}
+	waitForUpdate(t, h.updates, 3*time.Second, func(u *PlaybackStateUpdate) bool {
+		if u.TerminalError {
+			t.Fatalf("superseded failure stopped replacement: %+v", u)
+		}
+		return u.Playing && u.TrackID == golibrespot.NormalizeSpotifyId(u2) && u.Error == "" && u.QueueIncluded
 	})
 }

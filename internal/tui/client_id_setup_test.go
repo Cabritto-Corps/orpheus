@@ -71,11 +71,22 @@ func TestCompactClientIDCopyShortcutMatchesAvailableAction(t *testing.T) {
 			if found < 0 {
 				t.Fatalf("modal did not show %q: %q", state.want, lines)
 			}
+			if !strings.Contains(lines[found-1], "Redirect URI:") || !strings.Contains(lines[found+1], "Client ID:") {
+				t.Fatalf("%s state changed compact row order: %q", state.name, lines)
+			}
 			if row == -1 {
 				row = found
 			} else if found != row {
 				t.Fatalf("Copy URI status moved from row %d to row %d", row, found)
 			}
 		})
+	}
+
+	m := testListModel()
+	m.ui.width, m.ui.height = 40, 12
+	m.ui.clientIDSetupOpen = true
+	view := ansi.Strip(m.clientIDSetupModalView())
+	if !strings.Contains(view, "Owner + 5 in User Management") {
+		t.Fatalf("compact setup without a notice hid the owner access summary: %q", view)
 	}
 }

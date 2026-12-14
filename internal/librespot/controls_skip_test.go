@@ -48,7 +48,12 @@ func (f *fakeAudioSource) PositionMs() int64 { return 0 }
 // Read ends immediately, like a decoder at end of media.
 func (f *fakeAudioSource) Read([]float32) (int, error) { return 0, io.EOF }
 
-type fakeSession struct{ events player.EventManager }
+type fakeSession struct {
+	events   player.EventManager
+	username string
+}
+
+func (s fakeSession) Username() string { return s.username }
 
 func (s fakeSession) Events() player.EventManager  { return s.events }
 func (s fakeSession) Spclient() *spclient.Spclient { return nil }

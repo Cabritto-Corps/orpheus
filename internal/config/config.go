@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,9 +89,11 @@ func LoadFromEnv() (Config, error) {
 
 func (c Config) ValidateForAuth() error {
 	if c.SpotifyClientID == "" {
-		return errors.New("spotify_client_id / SPOTIFY_CLIENT_ID is not set\n" +
-			"Register a free Spotify app at https://developer.spotify.com/dashboard,\n" +
-			"add http://127.0.0.1:8989/callback as a redirect URI, then set the env var")
+		return errors.New(strings.Join([]string{
+			"spotify_client_id / SPOTIFY_CLIENT_ID is not set",
+			"Create a Personal app at https://developer.spotify.com/dashboard with a Spotify Premium account.",
+			"Add http://127.0.0.1:8989/callback and set SPOTIFY_CLIENT_ID to the app's Client ID.",
+		}, "\n"))
 	}
 	return nil
 }
@@ -98,6 +102,8 @@ func (c Config) Validate() error {
 	var errs []error
 	if c.RedirectURI == "" {
 		errs = append(errs, errors.New("spotify_redirect_uri must not be empty"))
+	} else if err := validateRedirectURI(c.RedirectURI); err != nil {
+		errs = append(errs, err)
 	}
 	if c.DeviceName == "" {
 		errs = append(errs, errors.New("spotify_device_name must not be empty"))
@@ -112,6 +118,67 @@ func (c Config) Validate() error {
 		return errors.Join(errs...)
 	}
 	return nil
+}
+
+func validateRedirectURI(redirectURI string) error {
+	parsed, err := url.Parse(redirectURI)
+	if err != nil {
+		if hasUnbracketedIPv6HTTPAuthority(redirectURI) {
+			return errors.New("spotify_redirect_uri requires HTTPS or HTTP on 127.0.0.1 or [::1]")
+		}
+		return errors.New("spotify_redirect_uri must be an absolute URL with a scheme and host")
+	}
+	if !parsed.IsAbs() || parsed.Scheme == "" || parsed.Host == "" || parsed.Hostname() == "" {
+		return errors.New("spotify_redirect_uri must be an absolute URL with a scheme and host")
+	}
+
+	hostname := parsed.Hostname()
+	if strings.EqualFold(hostname, "localhost") || strings.EqualFold(hostname, "localhost.") {
+		return errors.New("spotify_redirect_uri cannot use localhost. Use http://127.0.0.1:8989/callback")
+	}
+	if strings.EqualFold(parsed.Scheme, "https") {
+		return nil
+	}
+	if strings.EqualFold(parsed.Scheme, "http") &&
+		((hostname == "127.0.0.1" && hasOptionalPort(parsed.Host, "127.0.0.1")) ||
+			(hostname == "::1" && hasOptionalPort(parsed.Host, "[::1]"))) {
+		return nil
+	}
+	return errors.New("spotify_redirect_uri requires HTTPS or HTTP on 127.0.0.1 or [::1]")
+}
+
+func hasOptionalPort(host, address string) bool {
+	if host == address {
+		return true
+	}
+	prefix := address + ":"
+	if !strings.HasPrefix(host, prefix) {
+		return false
+	}
+	port := strings.TrimPrefix(host, prefix)
+	if port == "" {
+		return false
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasUnbracketedIPv6HTTPAuthority(redirectURI string) bool {
+	scheme, rest, ok := strings.Cut(redirectURI, "://")
+	if !ok || !strings.EqualFold(scheme, "http") {
+		return false
+	}
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+		rest = rest[at+1:]
+	}
+	return !strings.ContainsAny(rest, "[]") && strings.Contains(rest, ":") && net.ParseIP(rest) != nil
 }
 
 func envAny(keys ...string) string {

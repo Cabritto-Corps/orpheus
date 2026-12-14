@@ -63,6 +63,33 @@ func TestCLIEntryPoints(t *testing.T) {
 	}
 }
 
+func TestCLIRejectsLocalhostRedirectBeforeAuth(t *testing.T) {
+	binary := buildCLI(t)
+	workDir := t.TempDir()
+	env := map[string]string{
+		"ORPHEUS_CONFIG_DIR":   t.TempDir(),
+		"SPOTIFY_CLIENT_ID":    "",
+		"spotify_client_id":    "",
+		"spotify_redirect_uri": "http://localhost:8989/callback",
+	}
+
+	for _, args := range [][]string{{"check"}, {"auth", "login"}} {
+		result := runCLI(t, binary, workDir, env, args...)
+		if result.code != 1 || !strings.Contains(result.stderr, "spotify_redirect_uri cannot use localhost. Use http://127.0.0.1:8989/callback") {
+			t.Errorf("%v: code=%d stdout=%q stderr=%q", args, result.code, result.stdout, result.stderr)
+		}
+		if strings.Contains(result.stderr, "local credential files") || result.stdout != "" {
+			t.Errorf("%v continued past config validation: stdout=%q stderr=%q", args, result.stdout, result.stderr)
+		}
+	}
+
+	env["spotify_redirect_uri"] = "http://127.0.0.1:8989/callback"
+	result := runCLI(t, binary, workDir, env, "check")
+	if result.code != 1 || !strings.Contains(result.stderr, "check: local credential files") || !strings.Contains(result.stderr, "catalog API checks skipped") {
+		t.Fatalf("default IPv4 redirect did not continue into normal check diagnostics: code=%d stdout=%q stderr=%q", result.code, result.stdout, result.stderr)
+	}
+}
+
 func TestCheckReportsLocalDiagnosticsWithoutCatalogCredentials(t *testing.T) {
 	binary := buildCLI(t)
 	configDir := t.TempDir()

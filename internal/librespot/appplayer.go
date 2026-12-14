@@ -51,6 +51,7 @@ const (
 
 // sessionAPI is the slice of *session.Session used so tests run without a live session.
 type sessionAPI interface {
+	Username() string
 	Events() player.EventManager
 	Spclient() *spclient.Spclient
 	Dealer() *dealer.Dealer
@@ -533,7 +534,7 @@ func (p *AppPlayer) handlePlayerCommandWithReply(ctx context.Context, req dealer
 			replyDealer(dealerReq, true)
 			return nil
 		}
-		if req.Command.Context.Uri != p.state.player.ContextUri {
+		if !p.sameContextURI(req.Command.Context.Uri, p.state.player.ContextUri) {
 			p.runtime.Log.Warnf("ignoring context update for wrong uri: %s", req.Command.Context.Uri)
 			replyDealer(dealerReq, true)
 			return nil
