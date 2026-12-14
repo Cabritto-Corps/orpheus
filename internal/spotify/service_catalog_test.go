@@ -2,12 +2,14 @@ package spotify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -22,6 +24,109 @@ func httpJSONResponse(status int, body string) *http.Response {
 		Body:       io.NopCloser(strings.NewReader(body)),
 		Header:     make(http.Header),
 	}
+}
+
+func TestListAlbumTracksPageHTTPStatus(t *testing.T) {
+	t.Run("success path and pagination", func(t *testing.T) {
+		var request *http.Request
+		s := &Service{itemsHTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			request = req
+			return httpJSONResponse(http.StatusOK, `{"items":[{"id":"track-1","name":"Song One","duration_ms":123000,"artists":[{"name":"Artist One"},{"name":"Guest"}]},{"id":"track-2","name":"Song Two","duration_ms":234000,"artists":[{"name":"Artist Two"}]}],"next":"https://api.spotify.com/v1/albums/album-id/tracks?offset=27&limit=2"}`), nil
+		})}}
+
+		page, err := s.ListAlbumTracksPage(context.Background(), "album-id", 25, 2)
+		if err != nil {
+			t.Fatalf("ListAlbumTracksPage: %v", err)
+		}
+		if request == nil || request.Method != http.MethodGet || request.URL.Path != "/v1/albums/album-id/tracks" || request.URL.Query().Get("offset") != "25" || request.URL.Query().Get("limit") != "2" {
+			t.Fatalf("unexpected album tracks request: %+v", request)
+		}
+		if page.Offset != 25 || page.Limit != 2 || page.NextOffset != 27 || !page.HasMore {
+			t.Fatalf("pagination was not preserved: %+v", page)
+		}
+		if len(page.ItemIDs) != 2 || page.ItemIDs[0] != "track-1" || page.ItemIDs[1] != "track-2" {
+			t.Fatalf("unexpected track ids: %#v", page.ItemIDs)
+		}
+		if len(page.ItemInfos) != 2 || page.ItemInfos[0].Artist != "Artist One, Guest" || page.ItemInfos[0].DurationMS != 123000 || page.ItemInfos[1].Name != "Song Two" {
+			t.Fatalf("unexpected track information: %#v", page.ItemInfos)
+		}
+	})
+
+	for _, tt := range []struct {
+		status   int
+		message  string
+		category string
+	}{
+		{status: http.StatusUnauthorized, message: "unauthorized", category: "auth-error"},
+		{status: http.StatusForbidden, message: "user is not allowed", category: "forbidden"},
+	} {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			s := &Service{itemsHTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return httpJSONResponse(tt.status, `{"error":{"message":"`+tt.message+`"}}`), nil
+			})}}
+			_, err := s.ListAlbumTracksPage(context.Background(), "album-id", 0, 50)
+			if err == nil {
+				t.Fatal("expected HTTP status error")
+			}
+			var statusErr *HTTPStatusError
+			if !errors.As(err, &statusErr) || statusErr.Endpoint != "webapi album tracks" || statusErr.StatusCode != tt.status {
+				t.Fatalf("error was not a typed album status error: %#v (%v)", statusErr, err)
+			}
+			status, ok := HTTPStatusFromError(err)
+			if !ok || status != tt.status {
+				t.Fatalf("HTTPStatusFromError = %d, %t; want %d", status, ok, tt.status)
+			}
+			diagnosis := DiagnoseError(err)
+			if diagnosis.Category != tt.category || diagnosis.APIStatus != tt.status {
+				t.Fatalf("unexpected HTTP diagnosis: %+v", diagnosis)
+			}
+		})
+	}
+
+	t.Run("429 retry after", func(t *testing.T) {
+		s := &Service{itemsHTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			resp := httpJSONResponse(http.StatusTooManyRequests, `{"error":{"message":"slow down"}}`)
+			resp.Header.Set("Retry-After", "75")
+			return resp, nil
+		})}}
+		_, err := s.ListAlbumTracksPage(context.Background(), "album-id", 0, 50)
+		if err == nil {
+			t.Fatal("expected HTTP status error")
+		}
+		if status, ok := HTTPStatusFromError(err); !ok || status != http.StatusTooManyRequests {
+			t.Fatalf("HTTPStatusFromError = %d, %t; want 429", status, ok)
+		}
+		if !IsRateLimitError(err) {
+			t.Fatal("429 was not classified as rate limit")
+		}
+		if wait, ok := RateLimitRetryAfter(err); !ok || wait != 75*time.Second {
+			t.Fatalf("RateLimitRetryAfter = %s, %t; want 75s", wait, ok)
+		}
+		if diagnosis := DiagnoseError(err); diagnosis.Category != "rate-limit" || diagnosis.APIStatus != http.StatusTooManyRequests {
+			t.Fatalf("unexpected 429 diagnosis: %+v", diagnosis)
+		}
+	})
+
+	t.Run("noisy body diagnostic", func(t *testing.T) {
+		body := strings.Repeat("Spotify rejected this request\n", 40)
+		s := &Service{itemsHTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return httpJSONResponse(http.StatusBadGateway, body), nil
+		})}}
+		_, err := s.ListAlbumTracksPage(context.Background(), "album-id", 0, 50)
+		if err == nil {
+			t.Fatal("expected HTTP status error")
+		}
+		var statusErr *HTTPStatusError
+		if !errors.As(err, &statusErr) {
+			t.Fatalf("error was not typed: %v", err)
+		}
+		if len(statusErr.Diagnostic) > maxDiagnosticBytes || strings.ContainsAny(statusErr.Diagnostic, "\r\n") || strings.Contains(err.Error(), "\n") {
+			t.Fatalf("noisy body produced an unbounded or multiline diagnostic: %q", err)
+		}
+		if strings.Contains(statusErr.Diagnostic, "Spotify rejected this request\n") {
+			t.Fatalf("diagnostic retained a raw line break: %q", statusErr.Diagnostic)
+		}
+	})
 }
 
 func TestSavedTracksPreserveAllArtistsAndCover(t *testing.T) {

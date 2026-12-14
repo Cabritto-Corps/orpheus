@@ -572,7 +572,7 @@ func (s *Service) ListAlbumTracksPage(ctx context.Context, albumID string, offse
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("webapi album tracks: %d %s", resp.StatusCode, string(body))
+		return nil, NewHTTPStatusError("webapi album tracks", resp, body)
 	}
 
 	var raw struct {
