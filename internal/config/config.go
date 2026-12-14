@@ -89,9 +89,11 @@ func LoadFromEnv() (Config, error) {
 
 func (c Config) ValidateForAuth() error {
 	if c.SpotifyClientID == "" {
-		return errors.New("spotify_client_id / SPOTIFY_CLIENT_ID is not set\n" +
-			"Create a Personal app at https://developer.spotify.com/dashboard with a Spotify Premium account.\n" +
-			"Add http://127.0.0.1:8989/callback and set SPOTIFY_CLIENT_ID to the app's Client ID.")
+		return errors.New(strings.Join([]string{
+			"spotify_client_id / SPOTIFY_CLIENT_ID is not set",
+			"Create a Personal app at https://developer.spotify.com/dashboard with a Spotify Premium account.",
+			"Add http://127.0.0.1:8989/callback and set SPOTIFY_CLIENT_ID to the app's Client ID.",
+		}, "\n"))
 	}
 	return nil
 }

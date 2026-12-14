@@ -420,7 +420,7 @@ func TestCompactClientIDSetupKeepsControlsAndCopiesFullRedirect(t *testing.T) {
 		previous = current
 	}
 	redirectRows := 0
-	for _, line := range strings.Split(view, "\n") {
+	for line := range strings.SplitSeq(view, "\n") {
 		if strings.Contains(line, "Redirect URI:") {
 			redirectRows++
 			if lipgloss.Width(line) > 40 {
