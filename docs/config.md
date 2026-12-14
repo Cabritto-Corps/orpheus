@@ -25,7 +25,7 @@ Deleting `token.json` requires `orpheus auth login` again for catalog access. De
 
 ## First-time setup and diagnostics
 
-Create a Spotify app in the [developer dashboard](https://developer.spotify.com/dashboard/), set the redirect URI to `http://127.0.0.1:8989/callback`, enable Web API and Web Playback SDK, and add your account under User Management when the app is in Development Mode. Set your personal Client ID in `.env`, or start Orpheus and use its in-app setup prompt to enter and save it. The setup writes the Client ID to the selected `.env` without discarding other lines.
+Create a Personal app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard/) with a Spotify Premium account. Register `http://127.0.0.1:8989/callback`. If asked to choose an API, select Web API only. The owner already has access. Add up to five other users in User Management. Set your Client ID in `.env`, or start Orpheus and use its in-app setup prompt to enter and save it. The setup writes the Client ID to the selected `.env` without discarding other lines. See the [tutorial](../tutorial.md) for setup steps and playback troubleshooting.
 
 `orpheus auth login` authorizes the Web API catalog. The player's first playback connection uses the separate playback sign-in. Both are needed for full catalog and playback use. See the [tutorial](../tutorial.md) for the sequence and why the logins stay separate.
 
@@ -129,7 +129,7 @@ An explicit `config.json` image style wins over `ORPHEUS_IMAGE_PROTOCOL`. Withou
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SPOTIFY_CLIENT_ID` | required | Personal app Client ID from the [developer dashboard](https://developer.spotify.com/dashboard/) |
-| `spotify_redirect_uri` | `http://127.0.0.1:8989/callback` | Must match the app's redirect URI |
+| `spotify_redirect_uri` | `http://127.0.0.1:8989/callback` | Use the same URI in Orpheus and the Dashboard. Use HTTPS or HTTP on `127.0.0.1` or `[::1]`. Use an explicit loopback IP and port for local sign-in. |
 | `spotify_scopes` | `streaming,user-read-playback-state,user-modify-playback-state,user-read-currently-playing,user-read-recently-played,playlist-read-private,playlist-read-collaborative,user-library-read` | Comma-separated Web API scopes |
 | `spotify_device_name` | `orpheus` | Device name shown in Spotify's device picker |
 

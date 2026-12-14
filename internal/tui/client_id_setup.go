@@ -133,24 +133,28 @@ func (m model) clientIDSetupModalView() string {
 		copyURIRow = m.styles.styleDimmed.Render(fitCell("Setup complete", contentW))
 	}
 	compactRows := []string{
+		fitCell("Personal: Premium · Web API only", contentW),
 		fitCell(uriLabel+truncate(m.ui.config.RedirectURI, max(1, contentW-lipgloss.Width(uriLabel))), contentW),
 		copyURIRow,
 		fitCell("Client ID: "+field, contentW),
 		m.styles.modalRow("Save Client ID", "enter", false, w),
 	}
 	if m.ui.clientIDSaving {
-		compactRows[3] = fitCell("Saving Client ID…", contentW)
+		compactRows[4] = fitCell("Saving Client ID…", contentW)
 	}
 	if m.ui.clientIDNotice != "" {
 		compactRows = append(compactRows, m.styles.styleModalHint.Render(fitCell(m.ui.clientIDNotice, contentW)))
+	} else {
+		compactRows = append(compactRows, m.styles.styleModalHint.Render(fitCell("Owner + 5 in User Management", contentW)))
 	}
 	compactBody := lipgloss.JoinVertical(lipgloss.Left, compactRows...)
 	fullBody := lipgloss.JoinVertical(lipgloss.Left,
-		"Create a Spotify app and add this Redirect URI:",
+		"Create a Personal app with Spotify Premium.",
+		"Redirect URI",
 		m.styles.styleModalHint.Render(m.ui.config.RedirectURI),
-		"Select Web API and Web Playback SDK.",
-		"In User Management, add your Spotify account email as a user.",
-		"",
+		"Choose Web API only if asked.",
+		"The owner has access automatically.",
+		"Add up to 5 others in User Management.",
 		m.styles.modalRow("Open dashboard", "o", false, w),
 		m.styles.modalRow("Open setup guide", "t", false, w),
 		m.styles.modalRow("Copy dashboard link", "c", false, w),

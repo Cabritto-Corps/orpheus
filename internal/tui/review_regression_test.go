@@ -405,10 +405,34 @@ func TestCompactClientIDSetupKeepsControlsAndCopiesFullRedirect(t *testing.T) {
 	m.ui.clientIDNotice = "Client ID is required before sign-in can continue."
 	m.ui.config.RedirectURI = uri
 	view := ansi.Strip(m.clientIDSetupModalView())
-	for _, text := range []string{"Redirect URI:", "Copy URI", "Client ID:", "Save Client ID", "Client ID is required"} {
+	for _, text := range []string{"Personal: Premium", "Redirect URI:", "Copy URI", "Client ID:", "Save Client ID", "Client ID is required"} {
 		if !strings.Contains(view, text) {
 			t.Errorf("compact setup modal hid %q: %q", text, view)
 		}
+	}
+	rowOrder := []string{"Personal: Premium", "Redirect URI:", "Copy URI", "Client ID:", "Save Client ID", "Client ID is required"}
+	previous := -1
+	for _, text := range rowOrder {
+		current := strings.Index(view, text)
+		if current <= previous {
+			t.Errorf("compact setup row %q is out of order: %q", text, view)
+		}
+		previous = current
+	}
+	redirectRows := 0
+	for _, line := range strings.Split(view, "\n") {
+		if strings.Contains(line, "Redirect URI:") {
+			redirectRows++
+			if lipgloss.Width(line) > 40 {
+				t.Errorf("compact redirect row exceeds terminal width: %q", line)
+			}
+		}
+	}
+	if redirectRows != 1 {
+		t.Fatalf("compact redirect URI used %d rows, want one: %q", redirectRows, view)
+	}
+	if strings.Contains(view, "Owner + 5 in User Management") {
+		t.Fatal("compact setup hid the higher-priority notice to show the allowlist summary")
 	}
 	if strings.Contains(view, uri) {
 		t.Fatal("compact setup modal wrapped the entire long Redirect URI into reserved control rows")

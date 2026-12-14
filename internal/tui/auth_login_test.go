@@ -52,17 +52,30 @@ func TestAuthLoginDialogCanBeDismissedAndReopened(t *testing.T) {
 }
 
 func TestClientIDOnboardingAppearsWhenNotConfigured(t *testing.T) {
-	m := newModel(context.Background(), nil, config.Config{}, nil, nil, nil)
+	m := newModel(context.Background(), nil, config.Config{RedirectURI: "http://127.0.0.1:8989/callback"}, nil, nil, nil)
 	m.ui.width, m.ui.height = 100, 30
 	m.ui.clientIDSetupOpen = true
 	if m.modalKind() != modalClientIDSetup {
 		t.Fatal("expected Client ID onboarding on first run")
 	}
 	view := m.View().Content
-	for _, want := range []string{"Spotify Web API setup", "Redirect URI", "Web API", "Web Playback SDK", "User Management", "Spotify account email", "setup guide", "Save Client ID"} {
+	for _, want := range []string{
+		"Spotify Web API setup",
+		"Create a Personal app with Spotify Premium.",
+		"Redirect URI",
+		"http://127.0.0.1:8989/callback",
+		"Choose Web API only if asked.",
+		"The owner has access automatically.",
+		"Add up to 5 others in User Management.",
+		"setup guide",
+		"Save Client ID",
+	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("onboarding must show %q", want)
 		}
+	}
+	if strings.Contains(view, "Web Playback SDK") {
+		t.Fatal("onboarding must not request the Web Playback SDK")
 	}
 }
 
