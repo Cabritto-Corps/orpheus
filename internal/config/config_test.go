@@ -25,8 +25,61 @@ func TestValidateOK(t *testing.T) {
 func TestValidateRejectsEmptyRedirectURI(t *testing.T) {
 	cfg := validConfig()
 	cfg.RedirectURI = ""
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("expected error for empty redirect URI")
+	err := cfg.Validate()
+	if err == nil || err.Error() != "spotify_redirect_uri must not be empty" {
+		t.Fatalf("Validate() error = %v, want empty redirect diagnostic", err)
+	}
+}
+
+func TestValidateRedirectURIs(t *testing.T) {
+	tests := []struct {
+		name string
+		uri  string
+		want string
+	}{
+		{name: "default IPv4 loopback", uri: "http://127.0.0.1:8989/callback"},
+		{name: "IPv4 without port", uri: "http://127.0.0.1/callback"},
+		{name: "custom IPv4 port", uri: "http://127.0.0.1:4321/callback"},
+		{name: "mixed-case HTTP", uri: "HtTp://127.0.0.1:8989/callback"},
+		{name: "bracketed IPv6 loopback", uri: "http://[::1]/callback"},
+		{name: "bracketed IPv6 loopback with port", uri: "http://[::1]:8989/callback"},
+		{name: "HTTPS hostname", uri: "https://example.com/callback"},
+		{name: "mixed-case HTTPS", uri: "HTTPS://example.com/callback"},
+		{name: "relative URL", uri: "/callback", want: "spotify_redirect_uri must be an absolute URL with a scheme and host"},
+		{name: "missing scheme", uri: "127.0.0.1:8989/callback", want: "spotify_redirect_uri must be an absolute URL with a scheme and host"},
+		{name: "missing host", uri: "https:///callback", want: "spotify_redirect_uri must be an absolute URL with a scheme and host"},
+		{name: "malformed URL", uri: "http://%zz/callback", want: "spotify_redirect_uri must be an absolute URL with a scheme and host"},
+		{name: "localhost", uri: "http://localhost:8989/callback", want: "spotify_redirect_uri cannot use localhost. Use http://127.0.0.1:8989/callback"},
+		{name: "mixed-case localhost over HTTPS", uri: "HTTPS://LOCALHOST/callback", want: "spotify_redirect_uri cannot use localhost. Use http://127.0.0.1:8989/callback"},
+		{name: "localhost root dot", uri: "https://localhost./callback", want: "spotify_redirect_uri cannot use localhost. Use http://127.0.0.1:8989/callback"},
+		{name: "non-loopback HTTP", uri: "http://example.com/callback", want: "spotify_redirect_uri requires HTTPS or HTTP on 127.0.0.1 or [::1]"},
+		{name: "alternate IPv4 loopback", uri: "http://127.0.0.2:8989/callback", want: "spotify_redirect_uri requires HTTPS or HTTP on 127.0.0.1 or [::1]"},
+		{name: "unsupported scheme", uri: "ftp://127.0.0.1:8989/callback", want: "spotify_redirect_uri requires HTTPS or HTTP on 127.0.0.1 or [::1]"},
+		{name: "unbracketed IPv6", uri: "http://::1/callback", want: "spotify_redirect_uri requires HTTPS or HTTP on 127.0.0.1 or [::1]"},
+		{name: "empty explicit port", uri: "http://127.0.0.1:/callback", want: "spotify_redirect_uri requires HTTPS or HTTP on 127.0.0.1 or [::1]"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.RedirectURI = tt.uri
+			err := cfg.Validate()
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want success", err)
+				}
+				if cfg.RedirectURI != tt.uri {
+					t.Fatalf("Validate() changed RedirectURI to %q", cfg.RedirectURI)
+				}
+				return
+			}
+			if err == nil || err.Error() != tt.want {
+				t.Fatalf("Validate() error = %v, want %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), tt.uri) {
+				t.Fatalf("validation error echoed the redirect URI: %v", err)
+			}
+		})
 	}
 }
 
@@ -58,15 +111,20 @@ func TestValidateMultipleErrors(t *testing.T) {
 	cfg := validConfig()
 	cfg.RedirectURI = ""
 	cfg.DeviceName = ""
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("expected error for multiple invalid fields")
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "spotify_redirect_uri must not be empty") || !strings.Contains(err.Error(), "spotify_device_name must not be empty") {
+		t.Fatalf("Validate() did not retain joined diagnostics: %v", err)
 	}
 }
 
 func TestValidateForAuthRequiresClientID(t *testing.T) {
 	cfg := validConfig()
-	if err := cfg.ValidateForAuth(); err == nil {
-		t.Fatal("expected error for missing client ID")
+	err := cfg.ValidateForAuth()
+	want := "spotify_client_id / SPOTIFY_CLIENT_ID is not set\n" +
+		"Create a Personal app at https://developer.spotify.com/dashboard with a Spotify Premium account.\n" +
+		"Add http://127.0.0.1:8989/callback and set SPOTIFY_CLIENT_ID to the app's Client ID."
+	if err == nil || err.Error() != want {
+		t.Fatalf("ValidateForAuth() = %v, want %q", err, want)
 	}
 }
 

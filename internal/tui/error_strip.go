@@ -64,7 +64,10 @@ func formatErrorParts(err error, allowRetry bool, m model) (errPart, hintPart st
 	} else {
 		diagnosis := spotify.DiagnoseError(err)
 		if cause := shortDiagnosis(diagnosis.Category); cause != "" && diagnosis.NextStep != "" {
-			errPart = "! " + cause + " — " + diagnosis.NextStep
+			errPart = "! " + cause
+			if diagnosis.Category != "auth-error" && diagnosis.Category != "media-restricted" && diagnosis.Category != "unsupported-format" {
+				errPart += " — " + diagnosis.NextStep
+			}
 		} else {
 			errPart = "! " + strings.Join(strings.Fields(err.Error()), " ")
 		}
@@ -89,6 +92,12 @@ func formatErrorParts(err error, allowRetry bool, m model) (errPart, hintPart st
 
 func shortDiagnosis(category string) string {
 	switch category {
+	case "auth-error":
+		return "Spotify: run 'orpheus auth login'"
+	case "media-restricted":
+		return "Track unavailable for account/region"
+	case "unsupported-format":
+		return "Track has no supported audio format"
 	case "rate-limit":
 		return "rate limited"
 	case "forbidden":

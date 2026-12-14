@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
+	golibrespot "github.com/elxgy/go-librespot"
 	spotifyapi "github.com/zmb3/spotify/v2"
 
 	"orpheus/internal/spotify"
@@ -199,6 +200,29 @@ func TestEmptyCatalogErrorKeepsOneLineRetryHint(t *testing.T) {
 		}
 		if count := strings.Count(view, detail); count != 1 {
 			t.Errorf("%s error detail appears %d times, want one shared strip: %q", activeTab, count, view)
+		}
+	}
+}
+
+func TestErrorStripCompactPlaybackDiagnoses(t *testing.T) {
+	m := NewLoaderModel()
+	m.ui.width = 40
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{spotifyapi.Error{Status: 401}, "Spotify: run 'orpheus auth login'"},
+		{golibrespot.ErrMediaRestricted, "Track unavailable for account/region"},
+		{golibrespot.ErrNoSupportedFormats, "Track has no supported audio format"},
+	}
+	for _, tc := range cases {
+		if got := formatErrorStrip(tc.err, false, m); got != "! "+tc.want {
+			t.Errorf("got %q, want %q", got, "! "+tc.want)
+		}
+	}
+	for _, msg := range []string{"Free account: Spotify Premium required", "Possible PlayPlay (1). See orpheus.log", "Audio key denied (1). See orpheus.log", "Spotify throttled (2). Retry later", "Key code 65535 denied. See orpheus.log"} {
+		if got := formatErrorStrip(errors.New(msg), false, m); got != "! "+msg {
+			t.Errorf("got %q, want %q", got, "! "+msg)
 		}
 	}
 }
