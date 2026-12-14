@@ -13,6 +13,7 @@ import (
 	"time"
 
 	golibrespot "github.com/elxgy/go-librespot"
+	"github.com/elxgy/go-librespot/audio"
 	"github.com/elxgy/go-librespot/dealer"
 	"github.com/elxgy/go-librespot/player"
 	connectpb "github.com/elxgy/go-librespot/proto/spotify/connectstate"
@@ -652,6 +653,34 @@ func (p *AppPlayer) startAutoplayResolveAsync(drop bool, opGen uint64, reqToken 
 	p.resolveAndLoadStationAsync(autoplayContext, prevTrackUris, drop, opGen, reqToken)
 }
 
+func (p *AppPlayer) audioKeyDiagnosis(code uint16) string {
+	switch code {
+	case 1:
+		if prod := p.prodInfoSnapshot(); prod != nil && len(prod.Products) > 0 {
+			switch strings.ToLower(strings.TrimSpace(prod.Products[0].Type)) {
+			case "free", "open":
+				return "Free account: Spotify Premium required"
+			case "premium", "family", "duo", "student":
+				return "Possible PlayPlay (1). See orpheus.log"
+			}
+		}
+		return "Audio key denied (1). See orpheus.log"
+	case 2:
+		return "Spotify throttled (2). Retry later"
+	default:
+		return fmt.Sprintf("Key code %d denied. See orpheus.log", code)
+	}
+}
+
+func (p *AppPlayer) stopAdvanceExhausted(adv *advanceLoopState, reason string) {
+	if adv.lastWasKey {
+		reason = p.audioKeyDiagnosis(adv.lastKeyCode)
+	}
+	p.advanceInFlight.Store(false)
+	p.stopOnUnplayableExhaustion(reason, adv.reqToken)
+	replyDealer(adv.dealerReq, false)
+}
+
 func (p *AppPlayer) continueAdvanceLoop(adv *advanceLoopState) {
 	for {
 		if p.ownerContext().Err() != nil {
@@ -661,18 +690,14 @@ func (p *AppPlayer) continueAdvanceLoop(adv *advanceLoopState) {
 		}
 		if occ, ok := p.currentContextOccurrence(); ok {
 			if _, seen := adv.visited[occ]; seen {
-				p.advanceInFlight.Store(false)
-				p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available", adv.reqToken)
-				replyDealer(adv.dealerReq, false)
+				p.stopAdvanceExhausted(adv, "playback stopped: no playable tracks available")
 				return
 			}
 			adv.visited[occ] = struct{}{}
 		}
 		adv.visits++
 		if adv.visits > maxDeadTrackVisits {
-			p.advanceInFlight.Store(false)
-			p.stopOnUnplayableExhaustion("playback stopped: too many unavailable tracks", adv.reqToken)
-			replyDealer(adv.dealerReq, false)
+			p.stopAdvanceExhausted(adv, "playback stopped: too many unavailable tracks")
 			return
 		}
 		uri := p.currentTrackURI()
@@ -694,9 +719,7 @@ func (p *AppPlayer) continueAdvanceLoop(adv *advanceLoopState) {
 // the next candidate immediately, false if paused for paging or exhausted.
 func (p *AppPlayer) stepAdvanceCandidateAsync(adv *advanceLoopState) bool {
 	if p.state == nil || p.state.tracks == nil {
-		p.advanceInFlight.Store(false)
-		p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available", adv.reqToken)
-		replyDealer(adv.dealerReq, false)
+		p.stopAdvanceExhausted(adv, "playback stopped: no playable tracks available")
 		return false
 	}
 	if p.state.tracks.PeekNextLoaded() == nil {
@@ -722,9 +745,7 @@ func (p *AppPlayer) stepAdvanceCandidateAsync(adv *advanceLoopState) bool {
 	}
 	_, hasNext := p.advanceToNextCandidate(context.Background())
 	if !hasNext {
-		p.advanceInFlight.Store(false)
-		p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available", adv.reqToken)
-		replyDealer(adv.dealerReq, false)
+		p.stopAdvanceExhausted(adv, "playback stopped: no playable tracks available")
 		return false
 	}
 	return true
@@ -929,6 +950,55 @@ func (p *AppPlayer) handleTrackLoadFailureOnOwner(
 		replyDealer(dealerReq, false)
 		return
 	}
+	var keyErr *audio.KeyProviderError
+	isKey := errors.As(err, &keyErr)
+	if adv != nil && (isKey || isUnplayableMediaError(err)) {
+		adv.attempts++
+		adv.lastWasKey = isKey
+		if isKey {
+			adv.lastKeyCode = keyErr.Code
+			if keyErr.Code == 1 {
+				adv.consecutiveCodeOne++
+			} else {
+				adv.consecutiveCodeOne = 0
+			}
+		} else {
+			adv.consecutiveCodeOne = 0
+			p.rememberDeadTrack(uri)
+		}
+		p.runtime.Log.WithError(err).Infof("skipping unplayable media (attempt %d/%d): %s", adv.attempts, maxUnplayableRealLoads, uri)
+		if adv.attempts >= maxUnplayableRealLoads || (isKey && (keyErr.Code == 2 || adv.consecutiveCodeOne >= 3)) {
+			p.stopAdvanceExhausted(adv, "playback stopped: no playable tracks available")
+			return
+		}
+		if p.stepAdvanceCandidateAsync(adv) {
+			p.continueAdvanceLoop(adv)
+		}
+		return
+	}
+	if adv != nil {
+		adv.lastWasKey = false
+		adv.consecutiveCodeOne = 0
+	}
+	if isKey {
+		p.runtime.Log.WithError(err).WithField("reason", reason).WithField("uri", uri).Error("failed loading track")
+		message := p.audioKeyDiagnosis(keyErr.Code)
+		if reason == "output_error_reload" || reason == "output_error_retry" || (reason == "advance next" && adv == nil) {
+			p.advanceInFlight.Store(false)
+			p.stopOnUnplayableExhaustion(message, reqToken)
+		} else {
+			p.advanceInFlight.Store(false)
+			if p.primaryStream != nil {
+				p.state.player.IsBuffering = false
+				golibrespot.SetPaused(p.state.player, prevPaused)
+			} else {
+				p.setPlayerTransportState(false, false, false)
+			}
+			p.emitCommandFailure(opGen, reqToken, message, p.primaryStream == nil)
+		}
+		replyDealer(dealerReq, false)
+		return
+	}
 	if reason == "output_error_reload" {
 		p.runtime.Log.WithError(err).Error("output-error reload failed, advancing to next track")
 		p.advanceAfterOutputFailureAsync()
@@ -937,21 +1007,6 @@ func (p *AppPlayer) handleTrackLoadFailureOnOwner(
 	if reason == "output_error_retry" {
 		p.runtime.Log.WithError(err).Error("manual play retry failed")
 		p.emitCommandFailure(opGen, reqToken, "could not restart playback — press next to continue", true)
-		return
-	}
-	if adv != nil && isUnplayableMediaError(err) {
-		p.rememberDeadTrack(uri)
-		adv.attempts++
-		p.runtime.Log.WithError(err).Infof("skipping unplayable media (attempt %d/%d): %s", adv.attempts, maxUnplayableRealLoads, uri)
-		if adv.attempts >= maxUnplayableRealLoads {
-			p.advanceInFlight.Store(false)
-			p.stopOnUnplayableExhaustion("playback stopped: no playable tracks available", adv.reqToken)
-			replyDealer(dealerReq, false)
-			return
-		}
-		if p.stepAdvanceCandidateAsync(adv) {
-			p.continueAdvanceLoop(adv)
-		}
 		return
 	}
 	if reason == "play_occurrence" && isUnplayableMediaError(err) {

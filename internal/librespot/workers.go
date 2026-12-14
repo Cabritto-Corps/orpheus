@@ -83,14 +83,17 @@ type pageFetchResult struct {
 }
 
 type advanceLoopState struct {
-	source    string
-	drop      bool
-	opGen     uint64
-	reqToken  int
-	dealerReq *dealer.Request
-	visited   map[trackOccurrence]struct{}
-	visits    int
-	attempts  int
+	source             string
+	drop               bool
+	opGen              uint64
+	reqToken           int
+	dealerReq          *dealer.Request
+	visited            map[trackOccurrence]struct{}
+	visits             int
+	attempts           int
+	lastKeyCode        uint16
+	lastWasKey         bool
+	consecutiveCodeOne int
 }
 
 func (p *AppPlayer) asyncEnabled() bool {
